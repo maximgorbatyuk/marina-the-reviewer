@@ -3,7 +3,7 @@ package anthropicproxy
 import (
 	"context"
 	"encoding/json"
-
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -133,6 +133,98 @@ func TestReviewSchemaAndClientValidation(t *testing.T) {
 	if err != nil || result.FinishReason != "stop" || strings.Contains(result.RawResponse, "fake-secret") {
 		t.Fatalf("completion: %+v %v", result, err)
 	}
+}
+
+func TestClassifiesAnthropicPromptOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, code string
+	}{
+		{"oversized prompt", `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum fake-secret"}}`, "context_overflow"},
+		{"unrelated rejection", `{"type":"error","error":{"type":"invalid_request_error","message":"unsupported field"},"debug":"prompt is too long"}`, "request_rejected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := completeWithAnthropicResponse(t, http.StatusBadRequest, tc.body)
+			var callErr *ai.Error
+			if !errors.As(err, &callErr) || callErr.Code != tc.code || callErr.Status != http.StatusBadRequest {
+				t.Fatalf("completion error = %v, want %s with HTTP 400", err, tc.code)
+			}
+			if strings.Contains(result.RawResponse, "fake-secret") || strings.Contains(result.RawResponse, "210000") {
+				t.Fatalf("unsafe error payload: %s", result.RawResponse)
+			}
+		})
+	}
+}
+
+func TestPreservesUsageWhenGenerationReachesContextLimit(t *testing.T) {
+	result, err := completeWithAnthropicResponse(t, http.StatusOK, `{"content":[{"type":"text","text":"partial output"}],"stop_reason":"model_context_window_exceeded","usage":{"input_tokens":10,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":4}}`)
+	var callErr *ai.Error
+	if !errors.As(err, &callErr) || callErr.Code != "context_overflow" || callErr.Status != http.StatusBadRequest {
+		t.Fatalf("completion error = %v, want context_overflow with HTTP 400", err)
+	}
+	for _, count := range []struct {
+		name string
+		got  *int
+		want int
+	}{
+		{"input", result.Usage.InputTokens, 15},
+		{"output", result.Usage.OutputTokens, 4},
+		{"total", result.Usage.TotalTokens, 19},
+	} {
+		if count.got == nil || *count.got != count.want {
+			t.Fatalf("incorrect %s tokens in response: %s", count.name, result.RawResponse)
+		}
+	}
+}
+
+func TestRedactsEscapedCredentialInCompletion(t *testing.T) {
+	upstreamText := `{"value":"\u0066ake-secret","escape":"\u0061"}`
+	redacted := `{"value":"[REDACTED]","escape":"\u0061"}`
+	for _, tc := range []struct {
+		name, text, stop, want, finish string
+	}{
+		{"complete", upstreamText, "end_turn", redacted, "stop"},
+		{"truncated completion", `{"value":"\u0066ake-secret`, "max_tokens", `{"value":"[REDACTED]`, "length"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"content":     []map[string]string{{"type": "text", "text": tc.text}},
+					"stop_reason": tc.stop,
+				})
+			}))
+			t.Cleanup(upstream.Close)
+			req := httptest.NewRequestWithContext(t.Context(), "POST", "/v1/chat/completions", strings.NewReader(requestBody))
+			req.Header.Set("Authorization", "Bearer fake-secret")
+			res := httptest.NewRecorder()
+			newHandler(upstream.URL, upstream.Client()).ServeHTTP(res, req)
+
+			var got struct {
+				Choices []struct {
+					Message map[string]string `json:"message"`
+					Finish  string            `json:"finish_reason"`
+				} `json:"choices"`
+			}
+			if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil || len(got.Choices) != 1 {
+				t.Fatalf("unexpected response: %d %s", res.Code, res.Body.String())
+			}
+			if got.Choices[0].Message["content"] != tc.want || got.Choices[0].Finish != tc.finish {
+				t.Fatalf("incorrect completion text or finish reason: %s", res.Body.String())
+			}
+		})
+	}
+}
+
+func completeWithAnthropicResponse(t *testing.T, status int, body string) (ai.Response, error) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(upstream.Close)
+	proxy := httptest.NewServer(newHandler(upstream.URL, upstream.Client()))
+	t.Cleanup(proxy.Close)
+	provider := config.ProviderSnapshot{Name: "fixture", Profile: config.Profile{BaseURL: proxy.URL, Model: "fixture", ResponseFormat: "json_schema", TimeoutSeconds: 5}}
+	return ai.Complete(t.Context(), provider, "fake-secret", ai.Request{Schema: review.ResponseSchema(), MaximumOutputTokens: 1024, SystemPrompt: "system", UserPrompt: "user"})
 }
 
 func object(t *testing.T, value any) map[string]any {

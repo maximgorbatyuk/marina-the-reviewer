@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/redact"
 )
 
 const maxBody = 64 << 20
@@ -123,7 +125,8 @@ func newHandler(endpoint string, client *http.Client) http.Handler {
 			}
 			message := "upstream request failed"
 			lower := strings.ToLower(string(responseBody))
-			if strings.Contains(lower, "context window") || strings.Contains(lower, "context_length") || strings.Contains(lower, "maximum context") {
+			if strings.Contains(lower, "context window") || strings.Contains(lower, "context_length") || strings.Contains(lower, "maximum context") ||
+				(response.StatusCode == http.StatusBadRequest && isPromptTooLong(responseBody)) {
 				message = "context_length_exceeded"
 			}
 			writeError(w, response.StatusCode, message)
@@ -146,6 +149,11 @@ func newHandler(endpoint string, client *http.Client) http.Handler {
 			writeError(w, 502, "invalid upstream response")
 			return
 		}
+		output := map[string]any{}
+		if result.Usage != nil {
+			prompt := result.Usage.Input + result.Usage.Read + result.Usage.Creation
+			output["usage"] = map[string]int{"prompt_tokens": prompt, "completion_tokens": result.Usage.Output, "total_tokens": prompt + result.Usage.Output}
+		}
 		finish := ""
 		switch result.Stop {
 		case "end_turn":
@@ -155,7 +163,8 @@ func newHandler(endpoint string, client *http.Client) http.Handler {
 		case "refusal":
 			finish = "refusal"
 		case "model_context_window_exceeded":
-			writeError(w, 400, "context_length_exceeded")
+			output["error"] = map[string]string{"message": "context_length_exceeded"}
+			writeJSON(w, http.StatusBadRequest, output)
 			return
 		default:
 			writeError(w, 502, "unsupported upstream stop reason")
@@ -172,14 +181,21 @@ func newHandler(endpoint string, client *http.Client) http.Handler {
 				return
 			}
 		}
-		output := map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": strings.ReplaceAll(content.String(), parts[1], "[REDACTED]")}, "finish_reason": finish}}}
-		if result.Usage != nil {
-			prompt := result.Usage.Input + result.Usage.Read + result.Usage.Creation
-			output["usage"] = map[string]int{"prompt_tokens": prompt, "completion_tokens": result.Usage.Output, "total_tokens": prompt + result.Usage.Output}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(output)
+		text := redact.Text(content.String(), map[string]string{"anthropic": parts[1]})
+		output["choices"] = []any{map[string]any{"message": map[string]string{"content": text}, "finish_reason": finish}}
+		writeJSON(w, http.StatusOK, output)
 	})
+}
+
+func isPromptTooLong(body []byte) bool {
+	var failure struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &failure) == nil && failure.Error.Type == "invalid_request_error" &&
+		strings.HasPrefix(strings.ToLower(failure.Error.Message), "prompt is too long")
 }
 
 func safeRetryAfter(s string) bool {
@@ -194,9 +210,13 @@ func safeRetryAfter(s string) bool {
 	return err == nil
 }
 func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]any{"error": map[string]string{"message": message}})
+}
+
+func writeJSON(w http.ResponseWriter, status int, body map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": message}})
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func transformSchema(schema map[string]any) {
