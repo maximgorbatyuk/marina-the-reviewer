@@ -20,9 +20,6 @@ func Run(args []string, in io.Reader, out, errOut io.Writer) int {
 
 // RunContext dispatches CLI commands with caller cancellation and isolated input and output streams.
 func RunContext(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
-	if len(args) > 0 && args[0] == "anthropic-proxy" {
-		return anthropicProxy(ctx, args[1:], out, errOut)
-	}
 	if len(args) > 0 && args[0] == "usage" {
 		return usageCommand(ctx, args[1:], out, errOut)
 	}
@@ -51,7 +48,7 @@ func RunContext(ctx context.Context, args []string, in io.Reader, out, errOut io
 		return 0
 	}
 	if args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(out, "marinadoreview — prepare, run and validate AI code reviews\n\nRun without arguments to open the configuration TUI (terminal required).\nUse --config PATH to open a selected configuration.\n\nCommands: prepare, plan, run, review, validate, archive, compat, config, prompts, capabilities, usage, anthropic-proxy")
+		_, _ = fmt.Fprintln(out, "marinadoreview — prepare, run and validate AI code reviews\n\nRun without arguments to open the configuration TUI (terminal required).\nUse --config PATH to open a selected configuration.\n\nCommands: prepare, plan, run, review, validate, archive, compat, config, prompts, capabilities, usage")
 		return 0
 	}
 	if args[0] == "--version" || args[0] == "version" {

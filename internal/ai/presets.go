@@ -21,6 +21,7 @@ func Presets() []Preset {
 		name, url, format string
 		local             bool
 	}{
+		{config.ProviderAnthropic, "Anthropic", "https://api.anthropic.com/v1", "json_schema", false},
 		{config.ProviderOpenAI, "OpenAI", "https://api.openai.com/v1", "json_schema", false},
 		{config.ProviderOpenRouter, "OpenRouter", "https://openrouter.ai/api/v1", "json_schema", false},
 		{config.ProviderDeepSeek, "DeepSeek", "https://api.deepseek.com/chat/completions", "json_object", false},
@@ -37,6 +38,9 @@ func Presets() []Preset {
 			OutputTokenParameter: "max_tokens", ContextLength: config.DefaultContextLength,
 			MaximumConcurrentRequests: 1, TimeoutSeconds: config.DefaultRequestTimeoutSeconds, MaximumAttempts: 2,
 		}})
+		if d.provider == config.ProviderAnthropic {
+			result[len(result)-1].Profile.Backend = "anthropic"
+		}
 		if d.provider == config.ProviderXiaomiMiMo {
 			profile := &result[len(result)-1].Profile
 			profile.OutputTokenParameter = "max_completion_tokens"

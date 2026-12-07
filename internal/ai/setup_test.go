@@ -21,7 +21,7 @@ func TestPresetsUseExistingBackend(t *testing.T) {
 			t.Fatal("duplicate or empty preset")
 		}
 		seen[p.Name] = true
-		if p.Profile.Backend != "openai-compatible" || p.Profile.Model != "" {
+		if (p.Profile.Backend != "openai-compatible" && p.Profile.Backend != "anthropic") || p.Profile.Model != "" {
 			t.Fatal("preset changed backend or selected a model")
 		}
 	}

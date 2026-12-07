@@ -15,6 +15,7 @@ const XiaomiMiMoBaseURL = "https://token-plan-sgp.xiaomimimo.com/v1"
 const (
 	ProviderUnspecified      ProviderKind = ""
 	ProviderOpenAI           ProviderKind = "openai"
+	ProviderAnthropic        ProviderKind = "anthropic"
 	ProviderOpenRouter       ProviderKind = "openrouter"
 	ProviderXiaomiMiMo       ProviderKind = "xiaomi-mimo"
 	ProviderDeepSeek         ProviderKind = "deepseek"
@@ -27,7 +28,7 @@ const (
 func ParseProviderKind(value string) (ProviderKind, error) {
 	kind := ProviderKind(value)
 	switch kind {
-	case ProviderUnspecified, ProviderOpenAI, ProviderOpenRouter, ProviderXiaomiMiMo,
+	case ProviderUnspecified, ProviderOpenAI, ProviderAnthropic, ProviderOpenRouter, ProviderXiaomiMiMo,
 		ProviderDeepSeek, ProviderGroq, ProviderOllama, ProviderOpenAICompatible:
 		return kind, nil
 	default:

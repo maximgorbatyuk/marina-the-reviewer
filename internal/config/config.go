@@ -246,6 +246,25 @@ func ResolveRouting(cfg Config, override Overrides) (Route, error) {
 	}
 	if override.Provider != ProviderUnspecified {
 		route.Primary.Profile.Provider = override.Provider
+		if override.Provider == ProviderAnthropic {
+			wasAnthropic := route.Primary.Profile.Backend == "anthropic"
+			route.Primary.Profile.Backend = "anthropic"
+			if override.BaseURL == "" && !wasAnthropic {
+				route.Primary.Profile.BaseURL = "https://api.anthropic.com/v1"
+			}
+			route.Primary.Profile.ResponseFormat, route.Primary.Profile.OutputTokenParameter, route.Primary.Profile.Stream = "json_schema", "max_tokens", false
+			if !wasAnthropic {
+				route.Primary.Profile.ExtraParameters = nil
+			}
+		}
+	} else if override.BaseURL != "" && cfg.Profiles[route.Primary.Name].Backend == "" {
+		wasAnthropic := route.Primary.Profile.Backend == "anthropic"
+		route.Primary.Profile.Backend = ""
+		if !wasAnthropic && isOfficialAnthropicURL(override.BaseURL) {
+			route.Primary.Profile.Provider = ProviderUnspecified
+			route.Primary.Profile.ResponseFormat, route.Primary.Profile.OutputTokenParameter, route.Primary.Profile.Stream = "json_schema", "max_tokens", false
+			route.Primary.Profile.ExtraParameters = nil
+		}
 	}
 	if override.ContextLength != 0 {
 		route.Primary.Profile.ContextLength = override.ContextLength
@@ -290,6 +309,9 @@ func freezeModelOutputBudget(profile *Profile) {
 	}
 	ceiling := 0
 	switch {
+	case profile.Backend == "anthropic":
+		profile.MaximumOutputTokens = min(8192, (profile.ContextLength+4)/5)
+		return
 	case profile.Provider == ProviderXiaomiMiMo:
 		ceiling = 131072
 	case profile.Provider == ProviderDeepSeek:
@@ -347,7 +369,7 @@ func ResolveToken(provider ProviderSnapshot, cfg Config, ephemeral map[string]st
 		if !ok {
 			return "", errors.New("saved credential profile is unavailable")
 		}
-		if err := normalize(&profile); err != nil || profile.BaseURL != provider.Profile.BaseURL {
+		if err := normalize(&profile); err != nil || profile.BaseURL != provider.Profile.BaseURL || profile.Backend != provider.Profile.Backend {
 			return "", errors.New("provider endpoint changed; an explicit credential override is required")
 		}
 		if profile.APIKeyEnv != "" {
@@ -384,14 +406,33 @@ func readSecretFile(path string) (string, error) {
 	return token, nil
 }
 
+func isOfficialAnthropicURL(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "api.anthropic.com") {
+		return false
+	}
+	switch strings.TrimRight(u.Path, "/") {
+	case "", "/v1", "/v1/messages":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalize(profile *Profile) error {
 	if _, err := ParseProviderKind(string(profile.Provider)); err != nil {
 		return err
 	}
+	if profile.BaseURL == "" && profile.Provider == ProviderAnthropic {
+		profile.BaseURL = "https://api.anthropic.com/v1"
+	}
 	if profile.Backend == "" {
 		profile.Backend = "openai-compatible"
+		if profile.Provider == ProviderAnthropic || isOfficialAnthropicURL(profile.BaseURL) {
+			profile.Backend = "anthropic"
+		}
 	}
-	if profile.Backend != "openai-compatible" {
+	if profile.Backend != "openai-compatible" && profile.Backend != "anthropic" {
 		return errors.New("unsupported backend")
 	}
 	if profile.BaseURL == "" && profile.Provider == ProviderXiaomiMiMo {
@@ -426,6 +467,9 @@ func normalize(profile *Profile) error {
 	}
 	if profile.OutputTokenParameter == "" {
 		profile.OutputTokenParameter = "max_tokens"
+	}
+	if profile.Backend == "anthropic" && (profile.Stream || profile.ResponseFormat != "json_schema" || profile.OutputTokenParameter != "max_tokens") {
+		return errors.New("anthropic requires non-streaming json_schema and max_tokens")
 	}
 	if profile.OutputTokenParameter != "max_tokens" && profile.OutputTokenParameter != "max_completion_tokens" {
 		return errors.New("unsupported output token parameter")

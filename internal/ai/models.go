@@ -21,6 +21,13 @@ func ListModels(ctx context.Context, provider config.ProviderSnapshot, token str
 		return nil, &Error{Code: "configuration", Message: "invalid provider URL"}
 	}
 	endpoint = strings.TrimSuffix(endpoint, "/chat/completions") + "/models"
+	if provider.Profile.Backend == "anthropic" {
+		endpoint, err = anthropicEndpoint(provider.Profile.BaseURL)
+		if err != nil {
+			return nil, &Error{Code: "configuration", Message: "invalid provider URL"}
+		}
+		endpoint = strings.TrimSuffix(endpoint, "/messages") + "/models"
+	}
 	timeout := 20 * time.Second
 	if seconds := provider.Profile.TimeoutSeconds; seconds > 0 && time.Duration(seconds)*time.Second < timeout {
 		timeout = time.Duration(seconds) * time.Second
@@ -31,7 +38,10 @@ func ListModels(ctx context.Context, provider config.ProviderSnapshot, token str
 	if err != nil {
 		return nil, &Error{Code: "configuration", Message: "model request could not be created"}
 	}
-	if token != "" {
+	if provider.Profile.Backend == "anthropic" {
+		r.Header.Set("x-api-key", token)
+		r.Header.Set("anthropic-version", "2023-06-01")
+	} else if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	r.Header.Set("Accept", "application/json")

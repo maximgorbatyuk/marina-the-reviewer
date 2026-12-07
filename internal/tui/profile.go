@@ -103,8 +103,14 @@ func (m *model) startEditor(name string) {
 		return
 	}
 	m.cancelNetwork()
-	p := ai.Presets()[0].Profile
-	preset := "OpenAI"
+	var p config.Profile
+	var preset string
+	for _, candidate := range ai.Presets() {
+		if candidate.Provider == config.ProviderOpenAI {
+			p, preset = candidate.Profile, candidate.Name
+			break
+		}
+	}
 	if name != "" {
 		original := m.cfg.Profiles[name]
 		snapshot, err := config.ResolveProfile(m.cfg, name)
