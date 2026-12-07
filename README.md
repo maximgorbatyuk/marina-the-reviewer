@@ -131,6 +131,49 @@ The profile's `outputTokenParameter` selects the field sent to the API.
 
 Other settings include `stream`, `maximumConcurrentRequests`, and `extraParameters`. Routes use the provider enum for MiMo and DeepSeek output reserves. Legacy profiles without this identity retain model-based detection. Execution is currently serial, so each concurrency limit is respected. Protected request fields cannot be replaced through `extraParameters`. Remote API endpoints require HTTPS; loopback HTTP is supported for local models. HTTP redirects are not followed. Use `json_object` for servers without strict JSON Schema support.
 
+## Anthropic through the local proxy
+
+The foreground proxy translates strict JSON Schema requests to Anthropic Messages. It listens only on `127.0.0.1`, requires a bearer API key for every request, and sends review prompts and code to Anthropic when you run a review. Keep the proxy running in a separate terminal:
+
+```sh
+marinadoreview anthropic-proxy
+```
+
+The default address is `http://127.0.0.1:8765/v1`; use `--port PORT` to change the local port. Create a dedicated configuration such as `anthropic.json`:
+
+```json
+{
+  "version": 1,
+  "routing": { "primary": "anthropic" },
+  "profiles": {
+    "anthropic": {
+      "backend": "openai-compatible",
+      "baseUrl": "http://127.0.0.1:8765/v1",
+      "model": "claude-sonnet-5-5",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "contextLength": 1000000,
+      "responseFormat": "json_schema",
+      "outputTokenParameter": "max_tokens",
+      "maximumOutputTokens": 8192,
+      "stream": false
+    }
+  }
+}
+```
+
+In the review terminal, enter the Anthropic API key without displaying it in macOS zsh, then run the review:
+
+```zsh
+read -rs 'ANTHROPIC_API_KEY?Anthropic API key: '
+print
+export ANTHROPIC_API_KEY
+marinadoreview review --repo . --base origin/dev --head HEAD \
+  --config anthropic.json --profile anthropic --no-fallback \
+  --run-dir ./review-run/my-change --output result.json
+```
+
+The run directory and result can contain source code; store them in a private location. The proxy supports non-streaming strict JSON Schema completions used by this CLI. It converts schema constraints unsupported by Anthropic to descriptions; the CLI still validates the response against its complete original schema. Model availability and limits are described in the [Anthropic model documentation](https://platform.claude.com/docs/en/about-claude/models/overview).
+
 ## Review a change
 
 ```sh
