@@ -50,6 +50,7 @@
             "enum": [
               "",
               "openai",
+              "anthropic",
               "openrouter",
               "xiaomi-mimo",
               "deepseek",
@@ -70,16 +71,8 @@
           }
         },
         "required": [
-          "backend",
           "baseUrl",
-          "model",
-          "responseFormat",
-          "outputTokenParameter",
-          "contextLength",
-          "maximumConcurrentRequests",
-          "timeoutSeconds",
-          "maximumAttempts",
-          "stream"
+          "model"
         ],
         "type": "object"
       },

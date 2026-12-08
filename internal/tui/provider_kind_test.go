@@ -55,3 +55,21 @@ func TestProviderSelectionRemovesOnlyPreviousPresetDefaults(t *testing.T) {
 		t.Fatal("provider selection removed a user parameter")
 	}
 }
+
+func TestNewProfileEditorUsesOpenAIAndSwitchesBackend(t *testing.T) {
+	m := testModel(t)
+	m.startEditor("")
+	check := func(name string, provider config.ProviderKind, endpoint, backend string) {
+		t.Helper()
+		if m.editor.preset != name || m.editor.original.Provider != provider || m.editor.fields[fieldURL].Value() != endpoint || m.editor.original.Backend != backend {
+			t.Fatalf("unexpected preset %q, provider %q, URL %q or backend %q", m.editor.preset, m.editor.original.Provider, m.editor.fields[fieldURL].Value(), m.editor.original.Backend)
+		}
+	}
+	check("OpenAI", config.ProviderOpenAI, "https://api.openai.com/v1", "openai-compatible")
+	m.pickerKind = "preset"
+	m.choose("Anthropic")
+	check("Anthropic", config.ProviderAnthropic, "https://api.anthropic.com/v1", "anthropic")
+	m.pickerKind = "preset"
+	m.choose("OpenAI")
+	check("OpenAI", config.ProviderOpenAI, "https://api.openai.com/v1", "openai-compatible")
+}

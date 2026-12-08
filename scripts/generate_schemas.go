@@ -19,7 +19,7 @@ import (
 func shape(t reflect.Type) map[string]any {
 	if t == reflect.TypeFor[config.ProviderKind]() {
 		return map[string]any{"type": "string", "enum": []config.ProviderKind{
-			config.ProviderUnspecified, config.ProviderOpenAI, config.ProviderOpenRouter,
+			config.ProviderUnspecified, config.ProviderOpenAI, config.ProviderAnthropic, config.ProviderOpenRouter,
 			config.ProviderXiaomiMiMo, config.ProviderDeepSeek, config.ProviderGroq,
 			config.ProviderOllama, config.ProviderOpenAICompatible,
 		}}
@@ -75,6 +75,11 @@ func main() {
 	types := map[string]reflect.Type{"review-execution-archive": reflect.TypeFor[engine.ExecutionArchive](), "review-document": reflect.TypeFor[engine.Document](), "review-snapshot": reflect.TypeFor[engine.Snapshot](), "review-plan": reflect.TypeFor[engine.Plan](), "review-result": reflect.TypeFor[engine.Result](), "config": reflect.TypeFor[config.Config](), "marina-prepared-batch-v3": reflect.TypeFor[review.PreparedBatch](), "marina-batch-result-v3": reflect.TypeFor[review.BatchResult](), "review-artifact-bundle-v2": reflect.TypeFor[engine.ArtifactBundle](), "review-plan-v2": reflect.TypeFor[engine.BundlePlan](), "review-prepared-batch-v2": reflect.TypeFor[engine.BundlePreparedBatch](), "review-execution-archive-v2": reflect.TypeFor[engine.BundleArchive](), "review-content-reference": reflect.TypeFor[runstore.ContentRef]()}
 	for name, t := range types {
 		schema := shape(t)
+		if name == "config" {
+			profiles := schema["properties"].(map[string]any)["profiles"].(map[string]any)
+			profile := profiles["additionalProperties"].(map[string]any)
+			profile["required"] = []string{"baseUrl", "model"}
+		}
 		schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
 		schema["title"] = name
 		if properties, ok := schema["properties"].(map[string]any); ok {

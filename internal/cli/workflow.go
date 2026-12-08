@@ -38,7 +38,7 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	command := args[0]
 	rest := args[1:]
 	if command == "capabilities" {
-		return outputValue(map[string]any{"tool": "marina-the-reviewer", "command": "marinadoreview", "schemaVersion": 1, "protocolVersion": 3, "validationPolicyVersion": 2, "baselineCommit": engine.Baseline, "executionArchiveVersion": engine.ExecutionArchiveVersion, "reviewArtifactBundleVersion": engine.ReviewArtifactBundleVersion, "reviewResumeVersion": 1, "requestTimeoutOverrideVersion": 1, "providerIdentityVersion": 1, "backends": []string{"openai-compatible"}, "primaryFallback": true, "javaSemanticAnalysis": true, "goAstAnalysis": true, "goDependencyContext": true, "sourceSelectionVersion": review.CurrentSelectionVersion, "nonJavaFallback": true, "resume": true}, "-", out, errOut)
+		return outputValue(map[string]any{"tool": "marina-the-reviewer", "command": "marinadoreview", "schemaVersion": 1, "protocolVersion": 3, "validationPolicyVersion": 2, "baselineCommit": engine.Baseline, "executionArchiveVersion": engine.ExecutionArchiveVersion, "reviewArtifactBundleVersion": engine.ReviewArtifactBundleVersion, "reviewResumeVersion": 1, "requestTimeoutOverrideVersion": 1, "providerIdentityVersion": 1, "backends": []string{"openai-compatible", "anthropic"}, "primaryFallback": true, "javaSemanticAnalysis": true, "goAstAnalysis": true, "goDependencyContext": true, "sourceSelectionVersion": review.CurrentSelectionVersion, "nonJavaFallback": true, "resume": true}, "-", out, errOut)
 	}
 	if command == "config" {
 		if len(rest) == 0 || rest[0] != "init" {
@@ -466,7 +466,7 @@ func parseArguments(command string, args []string, errOut io.Writer) (arguments,
 	f.StringVar(&a.promptFile, "system-prompt-file", "", "review policy file")
 	f.StringVar(&a.taskFile, "task-file", "", "task context JSON file")
 	f.StringVar(&a.profile, "profile", "", "primary profile")
-	f.StringVar(&a.provider, "provider", "", "provider identity: openai, openrouter, xiaomi-mimo, deepseek, groq, ollama or openai-compatible")
+	f.StringVar(&a.provider, "provider", "", "provider identity: anthropic, openai, openrouter, xiaomi-mimo, deepseek, groq, ollama or openai-compatible")
 	f.StringVar(&a.fallback, "fallback-profile", "", "fallback profile")
 	f.BoolVar(&a.noFallback, "no-fallback", false, "disable fallback")
 	f.StringVar(&a.baseURL, "base-url", "", "primary API URL override")
@@ -556,7 +556,15 @@ func routing(a arguments) (config.Config, config.Route, error) {
 		}
 		c = config.Config{Version: 1, Routing: config.Routing{Primary: "request"}, Profiles: map[string]config.Profile{"request": profile}}
 	}
-	r, e := config.ResolveRouting(c, config.Overrides{Provider: providerKind, Primary: a.profile, Fallback: a.fallback, NoFallback: a.noFallback, BaseURL: a.baseURL, Model: a.model, APIKey: a.apiKey, APIKeyEnv: a.apiKeyEnv, APIKeyFile: a.apiKeyFile, ContextLength: a.contextLength, MaximumOutputTokens: a.maxOutput, RequestTimeoutSeconds: a.requestTimeoutSeconds})
+	var providerDefaults *config.Profile
+	for _, preset := range ai.Presets() {
+		if preset.Provider == providerKind {
+			profile := preset.Profile
+			providerDefaults = &profile
+			break
+		}
+	}
+	r, e := config.ResolveRouting(c, config.Overrides{Provider: providerKind, ProviderDefaults: providerDefaults, Primary: a.profile, Fallback: a.fallback, NoFallback: a.noFallback, BaseURL: a.baseURL, Model: a.model, APIKey: a.apiKey, APIKeyEnv: a.apiKeyEnv, APIKeyFile: a.apiKeyFile, ContextLength: a.contextLength, MaximumOutputTokens: a.maxOutput, RequestTimeoutSeconds: a.requestTimeoutSeconds})
 	return c, r, e
 }
 func loadPrompt(a arguments, read func(string) (json.RawMessage, error)) (string, error) {

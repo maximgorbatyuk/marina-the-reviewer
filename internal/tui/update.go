@@ -320,6 +320,7 @@ func (m *model) choose(choice string) {
 				e.preset = choice
 				previousProvider := e.original.Provider
 				e.original.Provider = p.Provider
+				e.original.Backend = p.Profile.Backend
 				e.fields[fieldURL].SetValue(p.Profile.BaseURL)
 				e.fields[fieldModel].SetValue("")
 				e.fields[fieldCredential].SetValue("")

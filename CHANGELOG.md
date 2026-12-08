@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.11
+
+- Add direct Anthropic Messages API support for reviews and connection tests.
+- Load every page of Anthropic models in provider setup.
+- Select the target endpoint and protocol when switching from Anthropic with `--provider`. Keep saved credentials bound to their endpoint and protocol.
+
 ## 0.3.10
 
 - Increase the default review output budget to 65,536 tokens for all providers, within the configured context window. Keep the 131,072-token default maximum for MiMo and honor explicit profile limits.

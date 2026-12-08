@@ -126,11 +126,31 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 			}
 		}
 	}
+	if profile.Backend == "anthropic" {
+		if profile.Stream || profile.ResponseFormat != "json_schema" || (profile.OutputTokenParameter != "" && profile.OutputTokenParameter != "max_tokens") {
+			return Response{}, &Error{Code: "configuration", Message: "Anthropic requires non-streaming json_schema and max_tokens"}
+		}
+		var schema map[string]any
+		if json.Unmarshal(input.Schema, &schema) != nil || schema == nil {
+			return Response{}, &Error{Code: "configuration", Message: "Anthropic requires an object response schema"}
+		}
+		transformSchema(schema)
+		body = map[string]any{"model": profile.Model, "max_tokens": input.MaximumOutputTokens, "system": input.SystemPrompt, "messages": []map[string]string{{"role": "user", "content": input.UserPrompt}}, "output_config": map[string]any{"format": map[string]any{"type": "json_schema", "schema": schema}}}
+		for key, value := range profile.ExtraParameters {
+			if _, ok := body[key]; ok || strings.EqualFold(key, "stream") || strings.EqualFold(key, "temperature") || strings.EqualFold(key, "authorization") || strings.EqualFold(key, "api_key") {
+				return Response{}, &Error{Code: "configuration", Message: "extra parameter overrides a protected request field"}
+			}
+			body[key] = value
+		}
+	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return Response{}, &Error{Code: "configuration", Message: "request parameters are invalid"}
 	}
 	endpoint, err := chatEndpoint(profile.BaseURL)
+	if profile.Backend == "anthropic" {
+		endpoint, err = anthropicEndpoint(profile.BaseURL)
+	}
 	if err != nil {
 		return Response{}, &Error{Code: "configuration", Message: "invalid provider URL"}
 	}
@@ -151,7 +171,10 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json, text/event-stream")
-	if token != "" {
+	if profile.Backend == "anthropic" {
+		request.Header.Set("x-api-key", token)
+		request.Header.Set("anthropic-version", "2023-06-01")
+	} else if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -194,6 +217,9 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 		if json.Unmarshal(data, &value) == nil {
 			result.Usage = usageOf(value)
 		}
+		if profile.Backend == "anthropic" {
+			_, _, result.Usage, _ = parseAnthropic(data)
+		}
 		code := "request_rejected"
 		switch {
 		case response.StatusCode == 401 || response.StatusCode == 403:
@@ -206,7 +232,7 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 			code = "configuration"
 		case response.StatusCode == 400 || response.StatusCode == 413:
 			lower := strings.ToLower(string(data))
-			if strings.Contains(lower, "context_length") || strings.Contains(lower, "context window") || strings.Contains(lower, "context_length_exceeded") || strings.Contains(lower, "maximum context") {
+			if strings.Contains(lower, "context_length") || strings.Contains(lower, "context window") || strings.Contains(lower, "context_length_exceeded") || strings.Contains(lower, "maximum context") || (profile.Backend == "anthropic" && response.StatusCode == 400 && isPromptTooLong(data)) {
 				code = "context_overflow"
 			}
 		}
@@ -236,7 +262,9 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 	}
 	var content, reasoning, finish string
 	var usage Usage
-	if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") || bytes.HasPrefix(bytes.TrimSpace(data), []byte("data:")) {
+	if profile.Backend == "anthropic" {
+		content, finish, usage, err = parseAnthropic(data)
+	} else if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") || bytes.HasPrefix(bytes.TrimSpace(data), []byte("data:")) {
 		content, reasoning, finish, usage, err = parseSSE(data)
 	} else {
 		content, reasoning, finish, usage, err = parseJSON(data)
@@ -249,6 +277,9 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 		return result, &Error{Code: "invalid_output", Message: "provider completion envelope is invalid"}
 	}
 	result = Response{Output: json.RawMessage(content), RawOutput: content, ResponsePayload: string(data), FinishReason: finish, Usage: usage, Elapsed: time.Since(started), Channel: "content"}
+	if finish == "model_context_window_exceeded" {
+		return result, &Error{Code: "context_overflow", Message: "provider context window was exceeded", Partial: &result}
+	}
 	if finish == "length" || finish == "max_tokens" {
 		return result, &Error{Code: "output_truncated", Message: "provider output token limit was reached", Partial: &result}
 	}

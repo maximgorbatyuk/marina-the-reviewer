@@ -1,6 +1,6 @@
 # marina-the-reviewer
 
-`marinadoreview` prepares source code, runs an AI code and architecture review, and validates the answer against the supplied source. It is a standalone Go CLI with an OpenAI-compatible HTTP backend.
+`marinadoreview` prepares source code, runs an AI code and architecture review, and validates the answer against the supplied source. It is a standalone Go CLI with OpenAI-compatible and Anthropic HTTP backends.
 
 It reads pinned Git objects. It does not fetch, change branches, run repository hooks or build scripts, or post comments to a hosting service.
 
@@ -38,7 +38,7 @@ marinadoreview
 marinadoreview --config ./config.local.json
 ```
 
-The home screen shows the version, configuration path, and primary/fallback status. Open **Providers and routing** to create or edit profiles. Choose an AI provider preset (OpenAI, OpenRouter, DeepSeek, Groq, Ollama, Xiaomi MiMo, or another OpenAI-compatible API), enter the API URL and authorization source, then load the model list or type a model ID. The model list depends on the server; manual entry remains available when listing is unsupported or unavailable.
+The home screen shows the version, configuration path, and primary/fallback status. Open **Providers and routing** to create or edit profiles. Choose an AI provider preset (Anthropic, OpenAI, OpenRouter, DeepSeek, Groq, Ollama, Xiaomi MiMo, or another OpenAI-compatible API), enter the API URL and authorization source, then load the model list or type a model ID. The model list depends on the server; manual entry remains available when listing is unsupported or unavailable.
 
 Paste an API token into its masked field, select an environment variable or private token file, or explicitly select no authorization for a suitable local server. A blank replacement preserves a saved token. Selecting an authorization source again clears its saved value; changing the API URL requires entering credentials again. Tokens and extra parameter values are hidden in the configuration viewer.
 
@@ -112,24 +112,65 @@ does. JSON mode puts the review schema in the system message. It keeps the
 arguments with `--provider xiaomi-mimo` use these same defaults when no configuration file exists. Existing configured profiles keep their
 explicit wire settings; update those profiles when migrating from other defaults.
 
-Profiles store an optional `provider` enum: `openai`, `openrouter`, `xiaomi-mimo`,
+Profiles store an optional `provider` enum: `anthropic`, `openai`, `openrouter`, `xiaomi-mimo`,
 `deepseek`, `groq`, `ollama`, or `openai-compatible`. The provider identity is
 independent of the profile name, model ID, and API URL. TUI provider selection
 saves this value and restores it for custom endpoints. Existing profiles and
 saved plans without a provider identity retain their settings. The `backend`
-field still selects the `openai-compatible` transport.
+field selects the `anthropic` or `openai-compatible` transport.
 Xiaomi MiMo uses `https://token-plan-sgp.xiaomimimo.com/v1` when no URL is supplied.
 The TUI URL field, profile `baseUrl`, and `--base-url` argument can select another
 HTTPS endpoint. An explicit URL is retained; credentials still follow their
 configured endpoint scope.
 
 By default, a new review reserves 20% of the configured context window for each
-response, rounded up and capped at 65,536 tokens (131,072 for MiMo). This applies
+response, rounded up and capped at 65,536 tokens (131,072 for MiMo, 8,192 for Anthropic). This applies
 to both primary and fallback requests. Set `maximumOutputTokens` in a profile to
 use an explicit limit, for example when the model API accepts a lower maximum.
 The profile's `outputTokenParameter` selects the field sent to the API.
 
 Other settings include `stream`, `maximumConcurrentRequests`, and `extraParameters`. Routes use the provider enum for MiMo and DeepSeek output reserves. Legacy profiles without this identity retain model-based detection. Execution is currently serial, so each concurrency limit is respected. Protected request fields cannot be replaced through `extraParameters`. Remote API endpoints require HTTPS; loopback HTTP is supported for local models. HTTP redirects are not followed. Use `json_object` for servers without strict JSON Schema support.
+
+## Anthropic
+
+Use the Anthropic provider preset in the configuration TUI, or create a configuration such as `anthropic.json`:
+
+```json
+{
+  "version": 1,
+  "routing": { "primary": "anthropic" },
+  "profiles": {
+    "anthropic": {
+      "backend": "anthropic",
+      "baseUrl": "https://api.anthropic.com/v1",
+      "model": "claude-sonnet-5-5",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "contextLength": 1000000,
+      "responseFormat": "json_schema",
+      "outputTokenParameter": "max_tokens",
+      "maximumOutputTokens": 8192,
+      "stream": false
+    }
+  }
+}
+```
+
+When `backend` is omitted, the exact HTTPS host `api.anthropic.com` with the root, `/v1`, or `/v1/messages` path selects native Anthropic. Set `backend: "anthropic"` for a custom endpoint. An explicit `openai-compatible` backend remains compatible mode. Saved credentials are reused only for the same endpoint and backend.
+
+In the review terminal, enter the Anthropic API key without displaying it in macOS zsh, then run the review:
+
+```zsh
+read -rs 'ANTHROPIC_API_KEY?Anthropic API key: '
+print
+export ANTHROPIC_API_KEY
+marinadoreview review --repo . --base origin/dev --head HEAD \
+  --config anthropic.json --profile anthropic --no-fallback \
+  --run-dir ./review-run/my-change --output result.json
+```
+
+For a one-shot request, use `--provider anthropic --model claude-sonnet-5-5 --api-key-env ANTHROPIC_API_KEY` with the same `review` arguments. An explicit `--base-url` selects a custom endpoint; otherwise an existing Anthropic profile retains its endpoint and other profiles use the official URL. When switching a native Anthropic profile to an explicit compatible `--provider`, supply `--model`; the named provider preset supplies its URL and wire defaults unless `--base-url` overrides the URL. The generic `openai-compatible` provider requires `--base-url`. Supply a credential override when the saved profile has a credential, since it is bound to its original endpoint and backend.
+
+The run directory and result can contain source code; store them in a private location. Anthropic uses non-streaming strict JSON Schema completions. The CLI converts schema constraints unsupported by Anthropic to descriptions; the CLI still validates the response against its complete original schema. Model availability and limits are described in the [Anthropic model documentation](https://platform.claude.com/docs/en/about-claude/models/overview).
 
 ## Review a change
 

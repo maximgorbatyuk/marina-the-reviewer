@@ -1524,6 +1524,7 @@
                       "enum": [
                         "",
                         "openai",
+                        "anthropic",
                         "openrouter",
                         "xiaomi-mimo",
                         "deepseek",
@@ -1647,6 +1648,7 @@
                   "enum": [
                     "",
                     "openai",
+                    "anthropic",
                     "openrouter",
                     "xiaomi-mimo",
                     "deepseek",

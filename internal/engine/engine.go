@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -783,31 +782,11 @@ func redactOutput(raw json.RawMessage, tokens map[string]string) json.RawMessage
 	if !json.Valid(raw) || decoder.Decode(&value) != nil {
 		return nil
 	}
-	secrets := []string{}
-	for _, token := range tokens {
-		if token != "" {
-			secrets = append(secrets, token)
-		}
-	}
-	sort.Slice(secrets, func(i, j int) bool {
-		if len(secrets[i]) != len(secrets[j]) {
-			return len(secrets[i]) > len(secrets[j])
-		}
-		return secrets[i] < secrets[j]
-	})
-	redact := func(value string) string {
-		for _, token := range secrets {
-			if token != "" {
-				value = strings.ReplaceAll(value, token, "[REDACTED]")
-			}
-		}
-		return value
-	}
 	var visit func(any) any
 	visit = func(value any) any {
 		switch typed := value.(type) {
 		case string:
-			return redact(typed)
+			return redactText(typed, tokens)
 		case []any:
 			for i, child := range typed {
 				typed[i] = visit(child)
@@ -816,7 +795,7 @@ func redactOutput(raw json.RawMessage, tokens map[string]string) json.RawMessage
 		case map[string]any:
 			result := map[string]any{}
 			for key, child := range typed {
-				result[redact(key)] = visit(child)
+				result[redactText(key, tokens)] = visit(child)
 			}
 			return result
 		default:
