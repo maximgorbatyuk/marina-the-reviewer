@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.12
+
+- Start a review in the terminal, select the head and base branches, and read validated findings in a scrollable report.
+- Follow review progress, cancel a running review, and view reasoning when the provider streams it.
+- Protect configured credentials split across streaming events in the live preview and stored responses.
+
 ## 0.3.11
 
 - Add direct Anthropic Messages API support for reviews and connection tests.
