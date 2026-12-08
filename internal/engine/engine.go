@@ -404,7 +404,15 @@ func canonicalValuesEqualContext(ctx context.Context, expected, actual any) (boo
 }
 
 // Run executes a validated plan while persisting enough state to resume interrupted work.
-func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (result Result, runErr error) {
+func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (Result, error) {
+	return RunObserved(ctx, plan, cfg, directory, nil)
+}
+
+// ErrIncompleteReview reports that execution ended with incomplete coverage.
+var ErrIncompleteReview = errors.New("review is incomplete; inspect result limitations and the private run journal")
+
+// RunObserved reports in-memory progress while preserving the standard execution path.
+func RunObserved(ctx context.Context, plan Plan, cfg config.Config, directory string, observer func(Progress)) (result Result, runErr error) {
 	if err := plan.ValidateContext(ctx); err != nil {
 		return Result{}, err
 	}
@@ -534,6 +542,12 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (r
 	runCtx, cancel := context.WithDeadline(ctx, s.StartedAt.Add(time.Duration(plan.DeadlineSeconds)*time.Second))
 	defer cancel()
 	ctx = runCtx
+	emit := func(event Progress) {
+		if observer != nil {
+			event.Completed, event.Total = progressCounts(s.Works)
+			observer(event)
+		}
+	}
 	for i := 0; i < len(s.Works); i++ {
 		if err = ctx.Err(); err != nil {
 			return finish(plan, s), err
@@ -572,6 +586,9 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (r
 				user = w.Correction
 			}
 			w.Attempts++
+			if observer != nil {
+				emit(Progress{Stage: "request", Role: w.Role, Model: provider.Profile.Model, Attempt: w.Attempts})
+			}
 			w.InFlight = true
 			started := time.Now().UTC()
 			requestID := UUID()
@@ -583,7 +600,11 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (r
 			if err = store.Write(s); err != nil {
 				return Result{}, err
 			}
-			response, callErr := ai.Complete(usage.WithRequestID(ctx, requestID), provider, token, ai.Request{SystemPrompt: w.Prepared.SystemPrompt, UserPrompt: user, Schema: review.ResponseSchema(), MaximumOutputTokens: w.Prepared.MaximumOutputTokens, RedactionSecrets: tokens,
+			var observeReasoning func(string)
+			if observer != nil {
+				observeReasoning = func(text string) { observer(Progress{Stage: "reasoning", Text: text}) }
+			}
+			response, callErr := ai.Complete(usage.WithRequestID(ctx, requestID), provider, token, ai.Request{SystemPrompt: w.Prepared.SystemPrompt, UserPrompt: user, Schema: review.ResponseSchema(), MaximumOutputTokens: w.Prepared.MaximumOutputTokens, RedactionSecrets: tokens, OnReasoning: observeReasoning,
 				OnPrepared: func(endpoint string, payload []byte) error {
 					s.ArchiveAttempts[archiveIndex].Endpoint = redactText(endpoint, tokens)
 					s.ArchiveAttempts[archiveIndex].RequestPayload = redactText(string(payload), tokens)
@@ -596,6 +617,9 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (r
 			w.Correction = ""
 			code := "success"
 			if callErr == nil {
+				if observer != nil {
+					emit(Progress{Stage: "validate", Role: w.Role, Model: provider.Profile.Model, Attempt: w.Attempts})
+				}
 				validated, validationErr := review.Validate(w.Prepared, response.Output, review.Identity{RunID: plan.RunID, PassID: plan.PassID, ClusterID: w.ID, PolicyVersion: 2})
 				if validationErr == nil {
 					w.Result = &validated
@@ -669,6 +693,9 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (r
 					return finish(plan, s), replanErr
 				}
 				if replanned {
+					if observer != nil {
+						emit(Progress{Stage: "split", Role: w.Role, Model: provider.Profile.Model, Attempt: w.Attempts})
+					}
 					if err = store.Write(s); err != nil {
 						return Result{}, err
 					}
@@ -681,6 +708,9 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (r
 					return finish(plan, s), replanErr
 				}
 				if replanned {
+					if observer != nil {
+						emit(Progress{Stage: "split", Role: w.Role, Model: provider.Profile.Model, Attempt: w.Attempts})
+					}
 					if err = store.Write(s); err != nil {
 						return Result{}, err
 					}
@@ -689,6 +719,9 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (r
 				w.Failure = "context_overflow: source could not be split within the replan limit"
 			} else if ai.IsRetryable(callErr) && w.Attempts < provider.Profile.MaximumAttempts && phase != "correction" &&
 				(!fallbackEligible || retryFitsDeadline(ctx, provider.Profile.TimeoutSeconds, delay)) {
+				if observer != nil {
+					emit(Progress{Stage: "retry", Role: w.Role, Model: provider.Profile.Model, Attempt: w.Attempts})
+				}
 				if err = store.Write(s); err != nil {
 					return Result{}, err
 				}
@@ -699,6 +732,9 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (r
 					return finish(plan, s), ctx.Err()
 				}
 			} else if fallbackEligible {
+				if observer != nil {
+					emit(Progress{Stage: "fallback", Role: "fallback", Model: plan.Route.Fallback.Profile.Model})
+				}
 				doc, scopeErr := scopeDocumentContext(ctx, plan.Document, w.Prepared)
 				if scopeErr != nil {
 					return finish(plan, s), scopeErr
@@ -742,7 +778,7 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (r
 	}
 	result = finish(plan, s)
 	if result.Status != "complete" {
-		return result, errors.New("review is incomplete; inspect result limitations and the private run journal")
+		return result, ErrIncompleteReview
 	}
 	return result, nil
 }

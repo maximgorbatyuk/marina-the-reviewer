@@ -11,41 +11,96 @@ import (
 
 // Text removes likely credentials before diagnostics or provider output are retained.
 func Text(value string, tokens map[string]string) string {
+	redacted, _ := redactText(value, tokens, true)
+	return redacted
+}
+
+// StreamPrefix redacts the portion of value that cannot overlap a later credential match.
+func StreamPrefix(value string, tokens map[string]string) (safe, pending string) {
+	return redactText(value, tokens, false)
+}
+
+func redactText(value string, tokens map[string]string, final bool) (string, string) {
 	secrets := []string{}
+	decode := strings.Contains(value, `\u`)
 	for _, token := range tokens {
 		if token != "" {
 			secrets = append(secrets, token)
+			decode = decode || strings.ContainsAny(token, "\"\\/\b\f\n\r\t")
 		}
 	}
 	if len(secrets) == 0 {
-		return value
+		return value, ""
 	}
-	spans := tokenSpans(value, secrets, nil, nil)
-	decode := strings.Contains(value, `\u`)
-	for _, secret := range secrets {
-		decode = decode || strings.ContainsAny(secret, "\"\\/\b\f\n\r\t")
-	}
-	if decode {
-		decoded, starts, ends := decodeTextSpans(value)
-		for {
-			spans = append(spans, tokenSpans(decoded, secrets, starts, ends)...)
-			unescaped, localStarts, localEnds := decodeTextSpans(decoded)
-			if unescaped == decoded {
-				break
+
+	cut := len(value)
+	var spans []redactionSpan
+	decoded := value
+	var starts, ends []int
+	for {
+		spans = append(spans, tokenSpans(decoded, secrets, starts, ends)...)
+		if !final {
+			limit := len(decoded)
+			if escape := strings.LastIndexByte(decoded, '\\'); escape >= 0 {
+				suffix := decoded[escape:]
+				if suffix == `\` || (strings.HasPrefix(suffix, `\u`) && len(suffix) < 6 &&
+					strings.Trim(suffix[2:], "0123456789abcdefABCDEF") == "") {
+					limit = escape
+				}
 			}
+			// An escaped high surrogate can still combine with a later low surrogate.
+			if limit >= 6 && decoded[limit-6:limit-4] == `\u` {
+				if high, err := strconv.ParseUint(decoded[limit-4:limit], 16, 16); err == nil && high >= 0xd800 && high <= 0xdbff {
+					limit -= 6
+				}
+			}
+			for _, secret := range secrets {
+				for size := min(len(secret)-1, limit); size > 0; size-- {
+					if strings.HasSuffix(decoded[:limit], secret[:size]) {
+						if start := limit - size; starts != nil {
+							cut = min(cut, starts[start])
+						} else {
+							cut = min(cut, start)
+						}
+						break
+					}
+				}
+			}
+			if limit < len(decoded) {
+				if starts != nil {
+					cut = min(cut, starts[limit])
+				} else {
+					cut = min(cut, limit)
+				}
+			}
+		}
+		if (!decode && final) || !strings.Contains(decoded, `\`) {
+			break
+		}
+		unescaped, localStarts, localEnds := decodeTextSpans(decoded)
+		if unescaped == decoded {
+			break
+		}
+		if starts != nil {
 			for i := range localStarts {
 				localStarts[i], localEnds[i] = starts[localStarts[i]], ends[localEnds[i]-1]
 			}
-			decoded, starts, ends = unescaped, localStarts, localEnds
+		}
+		decoded, starts, ends = unescaped, localStarts, localEnds
+	}
+
+	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+	for i := len(spans) - 1; i >= 0; i-- {
+		if span := spans[i]; span.start < cut && span.end > cut {
+			cut = span.start
 		}
 	}
-	if len(spans) == 0 {
-		return value
-	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
 	var output strings.Builder
 	copied := 0
 	for _, span := range spans {
+		if span.start >= cut {
+			break
+		}
 		if span.end <= copied {
 			continue
 		}
@@ -55,8 +110,8 @@ func Text(value string, tokens map[string]string) string {
 		}
 		copied = span.end
 	}
-	output.WriteString(value[copied:])
-	return output.String()
+	output.WriteString(value[copied:cut])
+	return output.String(), value[cut:]
 }
 
 type redactionSpan struct{ start, end int }
@@ -72,7 +127,7 @@ func tokenSpans(value string, secrets []string, starts, ends []int) []redactionS
 			}
 			start := position + index
 			end := start + len(secret)
-			position = end
+			position = start + 1
 			if starts != nil {
 				start, end = starts[start], ends[end-1]
 			}

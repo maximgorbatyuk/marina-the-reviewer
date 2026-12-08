@@ -3,7 +3,9 @@ package engine
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -129,6 +131,53 @@ func TestExecutionArchiveMasksTokenAfterBackslash(t *testing.T) {
 	saved, err := os.ReadFile(filepath.Join(directory, "state.json"))
 	if err != nil || strings.Contains(string(saved), secret) {
 		t.Fatal("provider token entered saved state")
+	}
+}
+
+func TestExecutionArchiveAndUsageMaskSplitStreamCredentials(t *testing.T) {
+	const first, second = "split-canary-one", "split-canary-two"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, fragment := range []string{first, second} {
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":%q}}]}\n\n", fragment)
+		}
+		_, _ = fmt.Fprint(w, "data: malformed\n")
+	}))
+	defer server.Close()
+	cfg, route := routeFor(t, server.URL, "")
+	route.Primary.Profile.Stream = true
+	route.RuntimeSecrets = map[string]string{route.Primary.Name: first + second}
+	plan, err := BuildDocument(document(), route, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "run")
+	statistics := filepath.Join(t.TempDir(), "private", "stats.sqlite3")
+	recorder := usage.NewRecorder(statistics)
+	if _, err := Run(usage.WithRecorder(t.Context(), recorder), plan, cfg, dir); err == nil {
+		t.Fatal("invalid provider stream was accepted")
+	}
+	if err := recorder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := ExportArchive(dir)
+	if err != nil || len(archive.Attempts) == 0 {
+		t.Fatalf("archive unavailable: %v", err)
+	}
+	for _, attempt := range archive.Attempts {
+		if attempt.ResponsePayload != "[REDACTED]" || attempt.Diagnostic == nil || attempt.Diagnostic.RawResponse != "[REDACTED]" {
+			t.Fatal("archive retained split credential fragments")
+		}
+	}
+	db, err := sql.Open("sqlite", statistics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var total, redacted int
+	err = db.QueryRowContext(t.Context(), "SELECT count(*), sum(response_payload=?) FROM api_requests", []byte("[REDACTED]")).Scan(&total, &redacted)
+	if err != nil || total == 0 || total != redacted {
+		t.Fatalf("usage retained split credential fragments or failed to record responses: %v", err)
 	}
 }
 

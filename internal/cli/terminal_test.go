@@ -62,7 +62,7 @@ type terminalSession struct {
 	before        *term.State
 }
 
-func startTerminal(t *testing.T, path string, args []string) *terminalSession {
+func startTerminal(t *testing.T, path string, args []string, dirs ...string) *terminalSession {
 	t.Helper()
 	master, slave, err := pty.Open()
 	if err != nil {
@@ -77,6 +77,9 @@ func startTerminal(t *testing.T, path string, args []string) *terminalSession {
 	}
 	encoded, _ := json.Marshal(args)
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTerminalProcess$")
+	if len(dirs) > 0 {
+		cmd.Dir = dirs[0]
+	}
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "MARINADOREVIEW_TEST_TERMINAL=1", "MARINADOREVIEW_TEST_ARGS="+string(encoded), "MARINADOREVIEW_CONFIG="+path, "GORACE=atexit_sleep_ms=0")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
@@ -116,6 +119,153 @@ func startTerminal(t *testing.T, path string, args []string) *terminalSession {
 		_ = slave.Close()
 	})
 	return s
+}
+
+func TestInteractiveReviewTerminalStreaming(t *testing.T)    { interactiveReviewTerminal(t, "") }
+func TestInteractiveReviewTerminalCancellation(t *testing.T) { interactiveReviewTerminal(t, "\x1b") }
+
+func TestInteractiveReviewTerminalInterrupt(t *testing.T) {
+	interactiveReviewTerminal(t, "\x03")
+}
+
+func interactiveReviewTerminal(t *testing.T, cancelKey string) {
+	t.Helper()
+	t.Setenv("MTR_TEST_CLI_KEY", "synthetic-test-key")
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v", out, err)
+		}
+	}
+	git("init", "--initial-branch=dev")
+	path := filepath.Join(repo, "main.go")
+	if err := os.WriteFile(path, []byte("package main\nfunc main() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+	git("branch", "base")
+	if err := os.WriteFile(path, []byte("package main\nfunc main() { println(1) }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "head")
+	gitOutput := func(args ...string) string {
+		t.Helper()
+		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	initialRefs, initialStatus := gitOutput("show-ref"), gitOutput("status", "--porcelain")
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	var calls atomic.Int32
+	canceled := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var request struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		var input struct {
+			Batch struct {
+				Blocks []struct {
+					ID string `json:"id"`
+				} `json:"blocks"`
+			} `json:"batch"`
+		}
+		if err := json.Unmarshal([]byte(request.Messages[1].Content), &input); err != nil {
+			t.Error(err)
+			return
+		}
+		ids := []string{}
+		for _, b := range input.Batch.Blocks {
+			ids = append(ids, b.ID)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking live\"}}]}\n\n")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			close(canceled)
+			return
+		}
+		findings := []any{}
+		if len(ids) > 0 {
+			findings = append(findings, map[string]any{"blockId": ids[0], "ruleId": "BEHAVIOR", "invariantId": "result", "severity": "Error", "title": "Incorrect result", "message": "The changed result breaks callers.", "confidence": 0.9, "evidence": []any{map[string]any{"blockId": ids[0], "revision": "head", "startLine": 2, "endLine": 2, "quote": "func main() { println(1) }"}}, "requiredSymbolIds": []string{}, "graphEdgeIds": []string{}})
+		}
+		model, _ := json.Marshal(map[string]any{"checkedBlockIds": ids, "findings": findings, "strengths": []any{}, "unconfirmedDependencies": []any{}})
+		payload, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": string(model)}, "finish_reason": "stop"}}})
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
+	}))
+	defer server.Close()
+	defer unblock()
+	conf := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(conf, []byte(`{"version":1,"routing":{"primary":"local"},"profiles":{"local":{"baseUrl":"`+server.URL+`","model":"fake","apiKeyEnv":"MTR_TEST_CLI_KEY","contextLength":65536,"stream":true}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := startTerminal(t, conf, nil, repo)
+	s.waitFor(t, "Interactive review")
+	s.send(t, strings.Repeat("\x1b[B", 5)+"\r")
+	s.waitFor(t, "Select head")
+	s.waitFor(t, "> dev  ")
+	s.send(t, "\r")
+	s.waitFor(t, "> base  ")
+	s.send(t, "\r")
+	s.waitFor(t, "Enter starts review")
+	s.send(t, "\r")
+	s.waitFor(t, "Review in progress")
+	s.send(t, "t")
+	s.waitFor(t, "thinking live")
+	if cancelKey != "" {
+		s.send(t, cancelKey)
+		select {
+		case <-canceled:
+		case <-time.After(10 * time.Second):
+			t.Fatal("HTTP request was not canceled")
+		}
+	} else {
+		unblock()
+	}
+	if cancelKey != "\x03" {
+		s.waitFor(t, "Review report")
+		if cancelKey != "" {
+			s.waitFor(t, "Status: canceled")
+		} else {
+			s.waitFor(t, "Incorrect result")
+			s.waitFor(t, "main.go:2")
+		}
+		s.send(t, "\x03")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls: %d", calls.Load())
+	}
+	s.exit(t, 130)
+	if gitOutput("show-ref") != initialRefs || gitOutput("status", "--porcelain") != initialStatus {
+		t.Fatal("review changed the repository")
+	}
+	report, err := usage.Generate(usage.Store{Path: filepath.Join(dir, "stats", "stats.sqlite3")}, time.Now().UTC(), []int{7})
+	if err != nil || len(report.Periods) == 0 || report.Periods[0].Reviews.Total != 1 {
+		t.Fatalf("review statistics: %+v %v", report, err)
+	}
 }
 
 func (s *terminalSession) text() string { s.mu.Lock(); defer s.mu.Unlock(); return s.output.String() }

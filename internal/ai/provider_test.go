@@ -10,9 +10,121 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/config"
 )
+
+func TestStreamingReasoningArrivesBeforeCompletion(t *testing.T) {
+	received := make(chan string, 1)
+	release := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking about this review\"}}]}\n\n")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+		}
+		<-release
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"findings\\\":[]}\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer s.Close()
+	input := request()
+	input.OnReasoning = func(value string) { received <- value }
+	finished := make(chan error, 1)
+	go func() { _, err := Complete(context.Background(), provider(s.URL, true), "", input); finished <- err }()
+	select {
+	case preview := <-received:
+		if preview != "thinking about this review" {
+			close(release)
+			t.Fatalf("unexpected live preview: %q", preview)
+		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("reasoning was not delivered during the response")
+	}
+	close(release)
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStreamingReasoningRedactsSecretsAcrossEvents(t *testing.T) {
+	stream := "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"before sec\"}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"ret after\"}}]}\n\n"
+	var output strings.Builder
+	raw, err := readObservedStream(strings.NewReader(stream), map[string]string{"token": "secret"}, func(value string) { output.WriteString(value) })
+	if err != nil || string(raw) != stream || output.String() != "before [REDACTED] after" {
+		t.Fatalf("output %q raw %q err %v", output.String(), raw, err)
+	}
+}
+
+func TestReasoningPreviewStopsAndRedacts(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second, boundary, want string
+		fail                                bool
+	}{
+		{name: "escaped", first: "before sec", second: `\u0072et after`, want: "before [REDACTED] after"},
+		{name: "control", first: "before sec\x1b[", second: "31mret after", want: "before [REDACTED] after"},
+		{name: "overlap", first: "before secret", second: "-long after", want: "before [REDACTED] after"},
+		{name: "done", first: "before ", second: "after", boundary: "data: [DONE]\n", want: "before "},
+		{name: "invalid", first: "before ", second: "after", boundary: "data: {\n", want: "before "},
+		{name: "error", first: "before sec", fail: true, want: "before "},
+		{name: "incomplete EOF", first: "before sec", want: "before "},
+		{name: "incomplete DONE", first: "before sec", boundary: "data: [DONE]\n", want: "before "},
+		{name: "absent", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := reasoningEvent(tc.first) + tc.boundary + reasoningEvent(tc.second)
+			split := len(stream) / 3
+			reader := io.MultiReader(strings.NewReader(stream[:split]), strings.NewReader(stream[split:]))
+			if tc.fail {
+				reader = io.MultiReader(reader, brokenBody{})
+			}
+			var observed strings.Builder
+			raw, err := readObservedStream(reader, map[string]string{"short": "secret", "long": "secret-long"}, func(s string) { observed.WriteString(s) })
+			if (err != nil) != tc.fail || string(raw) != stream || observed.String() != tc.want {
+				t.Fatalf("preview %q want %q, body preserved %t, error %v", observed.String(), tc.want, string(raw) == stream, err)
+			}
+		})
+	}
+}
+
+type brokenBody struct{}
+
+func (brokenBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func reasoningEvent(text string) string {
+	encoded, _ := json.Marshal(text)
+	return `data: {"choices":[{"delta":{"reasoning_content":` + string(encoded) + "}}]}\n"
+}
+
+func TestSplitStreamCredentialsAreRemovedBeforeRetention(t *testing.T) {
+	for _, valid := range []bool{false, true} {
+		t.Run(strconv.FormatBool(valid), func(t *testing.T) {
+			stream := reasoningEvent("sensitive-fragment-one") + reasoningEvent("sensitive-fragment-two")
+			if valid {
+				stream += "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"findings\\\":[]}\"},\"finish_reason\":\"stop\"}]}\n"
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, stream)
+			}))
+			defer server.Close()
+			result, err := Complete(t.Context(), provider(server.URL, true), "sensitive-fragment-onesensitive-fragment-two", request())
+			if (err == nil) != valid {
+				t.Fatalf("provider validation changed: %v", err)
+			}
+			for _, retained := range []string{result.ResponsePayload, result.RawResponse} {
+				if strings.Contains(retained, "sensitive-fragment") {
+					t.Fatal("retained response contains credential fragments")
+				}
+			}
+			if result.ResponsePayload == "" || result.ResponsePayloadTruncated {
+				t.Fatal("response retention metadata changed")
+			}
+		})
+	}
+}
 
 var schema = json.RawMessage(`{"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array"}}}`)
 

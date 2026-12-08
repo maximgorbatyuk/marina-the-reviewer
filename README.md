@@ -1,6 +1,6 @@
 # marina-the-reviewer
 
-`marinadoreview` prepares source code, runs an AI code and architecture review, and validates the answer against the supplied source. It is a standalone Go CLI with OpenAI-compatible and Anthropic HTTP backends.
+`marinadoreview` prepares source code, runs an AI code and architecture review, and validates the answer against the supplied source. It is a standalone Go CLI with an interactive terminal interface and OpenAI-compatible and Anthropic HTTP backends.
 
 It reads pinned Git objects. It does not fetch, change branches, run repository hooks or build scripts, or post comments to a hosting service.
 
@@ -31,7 +31,7 @@ bin/marinadoreview capabilities --json
 
 ## Configure providers
 
-Run without arguments in a terminal to open the configuration TUI:
+Run without arguments in a terminal to open the interactive TUI:
 
 ```sh
 marinadoreview
@@ -47,6 +47,8 @@ Paste an API token into its masked field, select an environment variable or priv
 Apply profile edits to the draft, then press `s` in Providers to save. Use `p` to assign the selected profile as primary, `f` for fallback, and `d` to disable fallback. Other profiles remain saved. Advanced settings expose JSON mode, token/context limits, timeout, retries, concurrency and streaming; existing extra parameters remain intact. Save validates the whole configuration and writes it atomically with private permissions. If the file changed externally, reload it before saving.
 
 The menu also provides configuration/status details, token and code review statistics in Usage, the full built-in review prompt, and help. Use arrows or `j`/`k` in menus, Tab/Shift+Tab in forms, Enter to select, and Esc to return or cancel a request. Prompt and help viewers support scrolling and Home/End. Terminal paste, including Cmd+V on macOS, is supported. `q` quits outside input fields; Ctrl+C cancels with exit code 130. Unsaved edits are not written automatically.
+
+From a Git working directory, choose **Interactive review**, select the head and base branches, and confirm the displayed commits and saved provider route. The review starts when you press Enter on the confirmation screen. Esc cancels the request; `t` toggles **Model reasoning** when a streaming provider supplies reasoning text. Use arrows, PgUp/PgDn, and Home/End to scroll the report. Git branches are read locally without fetching or changing the working tree. The temporary review journal is removed when the review finishes or is canceled. The local Usage database retains statistics and redacted payloads under its usual retention policy. A retained SSE body is replaced by a redaction marker if a streamed field contains a configured credential.
 
 The TUI requires terminal stdin and stdout. Without a terminal, an invocation without arguments returns exit code 2 with a stderr diagnostic and empty stdout. Use `--help` for text help or a subcommand for scripts. Existing JSON commands do not start the TUI. `--config PATH` or `MARINADOREVIEW_CONFIG` selects the same config v1 file used by review commands.
 

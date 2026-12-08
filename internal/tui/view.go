@@ -25,7 +25,7 @@ var (
 	muted  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 )
 
-var homeMenu = []string{"Providers and routing", "Configuration and connection status", "Usage", "Default review prompt", "Help", "Exit"}
+var homeMenu = []string{"Providers and routing", "Configuration and connection status", "Usage", "Default review prompt", "Help", "Interactive review", "Exit"}
 
 func safeText(value string) string {
 	return strings.Map(func(r rune) rune {
@@ -144,6 +144,10 @@ func (m *model) View() tea.View {
 		lines = append(lines, cyan.Render("Usage — tokens and code reviews"), m.usagePeriods(), "")
 		body = strings.Split(m.usage.viewport.View(), "\n")
 		foot = "←/→ period  ↑/↓ scroll  r refresh  Esc back  ? help"
+	case reviewHeadScreen, reviewBaseScreen, reviewConfirmScreen, reviewRunningScreen, reviewReportScreen:
+		var title string
+		title, body, focus, foot = m.reviewView()
+		lines = append(lines, cyan.Render(title), "")
 	case viewerScreen:
 		lines = append(lines, cyan.Render(m.viewerTitle), "")
 		body = strings.Split(m.viewer.View(), "\n")
@@ -277,6 +281,15 @@ Connection test
   It does not send source code, retry or switch to fallback.
   Verified is the last test result, not a persistent connection.
   Parameter changes reset the status. Esc cancels a running request.
+
+Interactive review
+  Start in a Git repository and select Interactive review.
+  Select head and base, then confirm the saved provider route.
+  Enter sends the selected source to the configured provider.
+  Esc cancels. Ctrl+C cancels and exits.
+  Press t to toggle model reasoning when streaming provides it.
+  Arrows, PgUp/PgDn and Home/End scroll the report.
+  The temporary journal is removed. Usage stays in the local database.
 
 Usage screen
   Open Usage from the home menu. 1/2/3 select 7/30/90 days.

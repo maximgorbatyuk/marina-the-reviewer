@@ -246,7 +246,10 @@ func TestContextReplanDoesNotResetSentCorrectionAllowance(t *testing.T) {
 	defer server.Close()
 	cfg, plan := recoveryPlan(t, server.URL, 1)
 	directory := filepath.Join(t.TempDir(), "run")
-	result, err := Run(context.Background(), plan, cfg, directory)
+	var progress []Progress
+	result, err := RunObserved(context.Background(), plan, cfg, directory, func(event Progress) {
+		progress = append(progress, event)
+	})
 	if err == nil || result.Status == "complete" {
 		t.Fatal("invalid child output was reported complete")
 	}
@@ -263,4 +266,17 @@ func TestContextReplanDoesNotResetSentCorrectionAllowance(t *testing.T) {
 	if len(archive.Works) < 3 || corrections != 1 || int(calls.Load()) != len(archive.Works)+1 {
 		t.Fatalf("sent correction allowance reset: works=%d corrections=%d calls=%d", len(archive.Works), corrections, calls.Load())
 	}
+	splits := 0
+	for _, event := range progress {
+		if event.Stage == "split" {
+			splits++
+			if event.Completed != 0 || event.Total != len(archive.Works)-1 || event.Role != "primary" {
+				t.Fatalf("split progress does not describe the replacement work: %+v", event)
+			}
+		}
+	}
+	if splits != 1 {
+		t.Fatalf("expected one split event after context overflow, got %d: %+v", splits, progress)
+	}
+
 }
