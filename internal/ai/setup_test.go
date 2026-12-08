@@ -132,3 +132,176 @@ func TestListModelsDoesNotFollowRedirect(t *testing.T) {
 		t.Fatal("redirect forwarded request")
 	}
 }
+
+func TestListModelsAnthropicPagination(t *testing.T) {
+	var calls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("x-api-key") != "test-value" || r.Header.Get("anthropic-version") != "2023-06-01" || r.Header.Get("Accept") != "application/json" {
+			t.Error("invalid native request")
+		}
+		switch calls.Add(1) {
+		case 1:
+			if r.URL.Query().Get("after_id") != "" {
+				t.Error("unexpected cursor")
+			}
+			_, _ = fmt.Fprint(w, `{"data":[{"id":"z"},{"id":"id/+?="}],"has_more":true,"last_id":"id/+?="}`)
+		case 2:
+			if r.URL.Query().Get("after_id") != "id/+?=" {
+				t.Error("cursor lost")
+			}
+			_, _ = fmt.Fprint(w, `{"data":[{"id":"id/+?="},{"id":"b"}],"has_more":false}`)
+		default:
+			t.Error("unexpected page")
+		}
+	}))
+	defer s.Close()
+	p := provider(s.URL, false)
+	p.Profile.Backend = "anthropic"
+	models, err := ListModels(context.Background(), p, "test-value")
+	if err != nil || calls.Load() != 2 || !reflect.DeepEqual(models, []string{"b", "id/+?=", "z"}) {
+		t.Fatalf("models %v, calls %d, error %v", models, calls.Load(), err)
+	}
+}
+
+func TestListModelsAnthropicRejectsBadPagination(t *testing.T) {
+	for _, body := range []string{`{"data":[{"id":"a"}],"has_more":true}`, `{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}`} {
+		t.Run(body, func(t *testing.T) {
+			var calls atomic.Int32
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) > 3 {
+					t.Error("pagination did not stop")
+					w.WriteHeader(500)
+					return
+				}
+				_, _ = fmt.Fprint(w, body)
+			}))
+			defer s.Close()
+			p := provider(s.URL, false)
+			p.Profile.Backend = "anthropic"
+			models, err := ListModels(context.Background(), p, "")
+			if err == nil || len(models) != 0 {
+				t.Fatalf("incomplete models accepted: %v %v", models, err)
+			}
+		})
+	}
+}
+
+func TestListModelsCompatibleIgnoresPagination(t *testing.T) {
+	var calls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = fmt.Fprint(w, `{"data":[{"id":"a"}],"has_more":"yes","last_id":17}`)
+	}))
+	defer s.Close()
+	models, err := ListModels(context.Background(), provider(s.URL, false), "")
+	if err != nil || calls.Load() != 1 || !reflect.DeepEqual(models, []string{"a"}) {
+		t.Fatalf("models %v calls %d error %v", models, calls.Load(), err)
+	}
+}
+
+func TestListModelsAnthropicValidatesLaterPage(t *testing.T) {
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{body: `{}`},
+		{body: `null`},
+		{body: `{"has_more":false}`},
+		{body: `{"data":null,"has_more":false}`},
+		{body: `{"data":[{"id":"a"}]}`},
+		{body: `{"data":[{"id":"a"}],"has_more":null}`},
+		{body: `{"data":[{"id":"a"}],"has_more":true,"last_id":"other"}`},
+		{body: `{"data":[],"has_more":true,"last_id":"other"}`},
+		{body: `{"data":[],"has_more":false,"last_id":null}`, valid: true},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			var calls atomic.Int32
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				switch calls.Add(1) {
+				case 1:
+					_, _ = fmt.Fprint(w, `{"data":[{"id":"first"}],"has_more":true,"last_id":"first"}`)
+				case 2:
+					_, _ = fmt.Fprint(w, tc.body)
+				default:
+					_, _ = fmt.Fprint(w, `{"data":[{"id":"a"}],"has_more":false}`)
+				}
+			}))
+			defer s.Close()
+			p := provider(s.URL, false)
+			p.Profile.Backend = "anthropic"
+			models, err := ListModels(context.Background(), p, "")
+			if calls.Load() != 2 {
+				t.Fatalf("unexpected request count %d", calls.Load())
+			}
+			if tc.valid {
+				if err != nil || !reflect.DeepEqual(models, []string{"first"}) {
+					t.Fatalf("empty terminal page should preserve models: %v %v", models, err)
+				}
+				return
+			}
+			var e *Error
+			if models != nil || !errors.As(err, &e) || e.Code != "invalid_output" {
+				t.Fatalf("malformed native page: got %v %v", models, err)
+			}
+		})
+	}
+}
+
+func TestListModelsBodyDeadline(t *testing.T) {
+	for backend, code := range map[string]string{"openai-compatible": "network_error", "anthropic": "timeout"} {
+		t.Run(backend, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if backend == "anthropic" && r.URL.Query().Get("after_id") == "" {
+					_, _ = fmt.Fprint(w, `{"data":[{"id":"first"}],"has_more":true,"last_id":"first"}`)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Error(err)
+					return
+				}
+				<-r.Context().Done()
+			}))
+			defer s.Close()
+			p := provider(s.URL, false)
+			p.Profile.Backend = backend
+			p.Profile.TimeoutSeconds = 1
+			models, err := ListModels(context.Background(), p, "")
+			var e *Error
+			if models != nil || !errors.As(err, &e) || e.Code != code {
+				t.Fatalf("expected %s, got %v %v", code, models, err)
+			}
+		})
+	}
+}
+
+func TestListModelsAnthropicLaterPageFails(t *testing.T) {
+	for _, cancelPage := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancelPage), func(t *testing.T) {
+			var calls atomic.Int32
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					_, _ = fmt.Fprint(w, `{"data":[{"id":"first"}],"has_more":true,"last_id":"first"}`)
+					return
+				}
+				if cancelPage {
+					<-r.Context().Done()
+					return
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			defer s.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			p := provider(s.URL, false)
+			p.Profile.Backend = "anthropic"
+			models, err := ListModels(ctx, p, "")
+			if err == nil || len(models) != 0 || calls.Load() != 2 {
+				t.Fatalf("partial result: %v calls %d error %v", models, calls.Load(), err)
+			}
+			if cancelPage && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("wrong cancellation: %v", err)
+			}
+		})
+	}
+}
