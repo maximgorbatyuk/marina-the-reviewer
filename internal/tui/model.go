@@ -29,6 +29,11 @@ const (
 	viewerScreen
 	confirmScreen
 	usageScreen
+	reviewHeadScreen
+	reviewBaseScreen
+	reviewConfirmScreen
+	reviewRunningScreen
+	reviewReportScreen
 )
 
 type connectionStatus struct {
@@ -70,6 +75,7 @@ type model struct {
 	operationID                              uint64
 	operationProfile                         string
 	operationCancel                          context.CancelFunc
+	review                                   reviewState
 }
 
 func newModel(ctx context.Context, path string) *model {

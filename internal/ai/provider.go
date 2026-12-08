@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/config"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/redact"
@@ -28,6 +29,7 @@ type Request struct {
 	MaximumOutputTokens int
 	OnPrepared          func(string, []byte) error
 	RedactionSecrets    map[string]string
+	OnReasoning         func(string)
 }
 
 // Usage keeps missing provider token counts distinct from reported zero values.
@@ -185,8 +187,15 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 	meta.RequestURL, meta.RequestPayload = redact.Text(endpoint, secrets), []byte(redact.Text(string(encoded), secrets))
 	finishUsage := usage.Begin(ctx, meta)
 	var recorded usage.Response
+	var streamed bool
 	defer func() {
 		if recorded.Complete != nil {
+			if streamed && streamContainsCredential(result.ResponsePayload, secrets) {
+				if result.RawResponse != "" {
+					result.RawResponse = "[REDACTED]"
+				}
+				result.ResponsePayload = "[REDACTED]"
+			}
 			recorded.Payload = []byte(redact.Text(result.ResponsePayload, secrets))
 		}
 		finishUsage(tokenCounts(result.Usage), usageStatus(callErr), recorded)
@@ -207,7 +216,14 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 		return Response{}, &Error{Code: code, Message: message}
 	}
 	defer func() { _ = response.Body.Close() }()
-	data, readErr := io.ReadAll(response.Body)
+	var data []byte
+	var readErr error
+	if input.OnReasoning != nil && profile.Backend != "anthropic" && profile.Stream && response.StatusCode >= 200 && response.StatusCode < 300 && strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") {
+		data, readErr = readObservedStream(response.Body, secrets, input.OnReasoning)
+	} else {
+		data, readErr = io.ReadAll(response.Body)
+	}
+	streamed = strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") || bytes.HasPrefix(bytes.TrimSpace(data), []byte("data:"))
 	complete := readErr == nil
 	recorded.HTTPStatus, recorded.Complete = response.StatusCode, &complete
 	result.ResponsePayload, result.ResponsePayloadTruncated = string(data), !complete
@@ -243,7 +259,7 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 		result.ResponsePayload = string(data)
 		result.ResponsePayloadTruncated = true
 		var partialReasoning string
-		if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") || bytes.HasPrefix(bytes.TrimSpace(data), []byte("data:")) {
+		if streamed {
 			result.RawOutput, partialReasoning, result.FinishReason, result.Usage, _ = parseSSE(data)
 		}
 		if ctx.Err() != nil {
@@ -264,7 +280,7 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 	var usage Usage
 	if profile.Backend == "anthropic" {
 		content, finish, usage, err = parseAnthropic(data)
-	} else if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") || bytes.HasPrefix(bytes.TrimSpace(data), []byte("data:")) {
+	} else if streamed {
 		content, reasoning, finish, usage, err = parseSSE(data)
 	} else {
 		content, reasoning, finish, usage, err = parseJSON(data)
@@ -320,6 +336,147 @@ func chatEndpoint(base string) (string, error) {
 	return u.String(), nil
 }
 
+func readObservedStream(body io.Reader, secrets map[string]string, observe func(string)) ([]byte, error) {
+	var raw bytes.Buffer
+	reader := bufio.NewReader(io.TeeReader(body, &raw))
+	pending := ""
+	state := byte(0)
+	active := true
+	for {
+		line, err := reader.ReadString('\n')
+		if active && (err == nil || err == io.EOF) {
+			if value, end, eventErr := decodeStreamLine(line); end || eventErr != nil {
+				active = false
+				pending = ""
+			} else if len(value.Choices) > 0 {
+				var safe string
+				pending += stripReasoningControls(value.Choices[0].Delta.Reasoning, &state)
+				safe, pending = redact.StreamPrefix(pending, secrets)
+				emitPreview(observe, safe)
+				if len(pending) > 32768 {
+					active = false
+					pending = ""
+				}
+			}
+		}
+		if err == io.EOF {
+			return raw.Bytes(), nil
+		}
+		if err != nil {
+			return raw.Bytes(), err
+		}
+	}
+}
+
+func emitPreview(observe func(string), text string) {
+	if text != "" {
+		observe(text)
+	}
+}
+
+func stripReasoningControls(value string, escapeState *byte) string {
+	var output strings.Builder
+	state := *escapeState
+	for _, r := range value {
+		if state == 1 {
+			switch r {
+			case '[':
+				state = 2
+			case ']':
+				state = 3
+			default:
+				state = 0
+			}
+			continue
+		}
+		if state == 2 {
+			if r >= '@' && r <= '~' {
+				state = 0
+			}
+			continue
+		}
+		if state == 3 {
+			switch r {
+			case '\a':
+				state = 0
+			case 27:
+				state = 4
+			}
+			continue
+		}
+		if state == 4 {
+			if r == '\\' {
+				state = 0
+			} else {
+				state = 3
+			}
+			continue
+		}
+		if r == 27 {
+			state = 1
+			continue
+		}
+		if !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) || r == '\n' || r == '\t' {
+			output.WriteRune(r)
+		}
+	}
+	*escapeState = state
+	return output.String()
+}
+
+func decodeStreamLine(line string) (envelope, bool, error) {
+	var value envelope
+	if !strings.HasPrefix(line, "data:") {
+		return value, false, nil
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	if payload == "[DONE]" {
+		return value, true, nil
+	}
+	if json.Unmarshal([]byte(payload), &value) != nil {
+		return envelope{}, false, errors.New("invalid stream event")
+	}
+	if len(value.Error) > 0 && string(value.Error) != "null" {
+		return value, false, errors.New("invalid stream event")
+	}
+	return value, false, nil
+}
+
+func streamContainsCredential(raw string, secrets map[string]string) bool {
+	haveSecret := false
+	for _, secret := range secrets {
+		haveSecret = haveSecret || secret != ""
+	}
+	if !haveSecret {
+		return false
+	}
+	type streamText struct{ content, reasoning strings.Builder }
+	choices := make(map[int]*streamText)
+	for line := range strings.SplitSeq(raw, "\n") {
+		value, _, _ := decodeStreamLine(line)
+		for i, choice := range value.Choices {
+			if len(choice.Index) > 0 {
+				_ = json.Unmarshal(choice.Index, &i)
+			}
+			text := choices[i]
+			if text == nil {
+				text = &streamText{}
+				choices[i] = text
+			}
+			text.content.WriteString(choice.Delta.Content)
+			text.reasoning.WriteString(choice.Delta.Reasoning)
+		}
+	}
+	// Raw SSE framing separates pieces of credentials that a provider sends across events.
+	for _, text := range choices {
+		if redact.Text(text.content.String(), secrets) != text.content.String() ||
+			redact.Text(text.reasoning.String(), secrets) != text.reasoning.String() {
+			return true
+		}
+	}
+	return false
+}
+
 type tokenUsage struct {
 	PromptTokens     *int `json:"prompt_tokens"`
 	CompletionTokens *int `json:"completion_tokens"`
@@ -328,6 +485,7 @@ type tokenUsage struct {
 
 type envelope struct {
 	Choices []struct {
+		Index   json.RawMessage `json:"index"`
 		Message struct {
 			Content   string `json:"content"`
 			Reasoning string `json:"reasoning_content"`
@@ -378,23 +536,15 @@ func parseSSE(data []byte) (string, string, string, Usage, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, min(65536, len(data)+1)), len(data)+1)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "[DONE]" {
+		value, end, err := decodeStreamLine(scanner.Text())
+		if end {
 			break
-		}
-		var value envelope
-		if json.Unmarshal([]byte(payload), &value) != nil {
-			return content.String(), reasoning.String(), finish, usage, errors.New("invalid stream event")
 		}
 		if value.Usage != nil || value.Groq != nil && value.Groq.Usage != nil {
 			usage = usageOf(value)
 		}
-		if len(value.Error) > 0 && string(value.Error) != "null" {
-			return content.String(), reasoning.String(), finish, usage, errors.New("invalid stream event")
+		if err != nil {
+			return content.String(), reasoning.String(), finish, usage, err
 		}
 		if len(value.Choices) > 0 {
 			content.WriteString(value.Choices[0].Delta.Content)

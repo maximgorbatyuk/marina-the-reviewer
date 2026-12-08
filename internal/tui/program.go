@@ -18,6 +18,12 @@ func Run(ctx context.Context, path string, in io.Reader, out io.Writer) error {
 	}
 	m := newModel(ctx, path)
 	defer m.cancelNetwork()
+	defer func() {
+		m.cancelReview()
+		if m.review.done != nil {
+			<-m.review.done
+		}
+	}()
 	program := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out))
 	_, err := program.Run()
 	if ctx.Err() != nil {

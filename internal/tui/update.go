@@ -24,6 +24,18 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case usageLoaded:
 		m.receiveUsage(msg)
 		return m, nil
+	case reviewBranchesLoaded:
+		m.receiveReviewBranches(msg)
+		return m, nil
+	case reviewFinished:
+		m.receiveReviewFinished(msg)
+		return m, nil
+	case reviewTick:
+		if m.screen == reviewRunningScreen && msg.id == m.review.id {
+			m.refreshReviewProgress()
+			return m, reviewClock(msg.id)
+		}
+		return m, nil
 	case spinner.TickMsg:
 		if m.busy {
 			var command tea.Cmd
@@ -36,6 +48,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if key == "ctrl+c" {
 			m.interrupted = true
 			m.cancelNetwork()
+			m.cancelReview()
 			return m, tea.Quit
 		}
 		if key == "esc" && m.busy {
@@ -69,6 +82,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				case 4:
 					m.showHelp()
 				case 5:
+					return m, m.openReview()
+				case 6:
 					return m, m.requestExit()
 				}
 			}
@@ -160,6 +175,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case usageScreen:
 			return m, m.updateUsage(message, key)
+		case reviewHeadScreen, reviewBaseScreen, reviewConfirmScreen, reviewRunningScreen, reviewReportScreen:
+			return m, m.updateReview(message, key)
 		case viewerScreen:
 			switch key {
 			case "home":
@@ -188,6 +205,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case tea.PasteMsg:
+		if m.screen == reviewHeadScreen || m.screen == reviewBaseScreen {
+			return m, m.updateReview(message, "")
+		}
 		if m.screen == editorScreen {
 			return m, m.updateEditor(message, "")
 		}
