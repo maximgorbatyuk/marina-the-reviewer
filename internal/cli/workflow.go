@@ -556,7 +556,15 @@ func routing(a arguments) (config.Config, config.Route, error) {
 		}
 		c = config.Config{Version: 1, Routing: config.Routing{Primary: "request"}, Profiles: map[string]config.Profile{"request": profile}}
 	}
-	r, e := config.ResolveRouting(c, config.Overrides{Provider: providerKind, Primary: a.profile, Fallback: a.fallback, NoFallback: a.noFallback, BaseURL: a.baseURL, Model: a.model, APIKey: a.apiKey, APIKeyEnv: a.apiKeyEnv, APIKeyFile: a.apiKeyFile, ContextLength: a.contextLength, MaximumOutputTokens: a.maxOutput, RequestTimeoutSeconds: a.requestTimeoutSeconds})
+	var providerDefaults *config.Profile
+	for _, preset := range ai.Presets() {
+		if preset.Provider == providerKind {
+			profile := preset.Profile
+			providerDefaults = &profile
+			break
+		}
+	}
+	r, e := config.ResolveRouting(c, config.Overrides{Provider: providerKind, ProviderDefaults: providerDefaults, Primary: a.profile, Fallback: a.fallback, NoFallback: a.noFallback, BaseURL: a.baseURL, Model: a.model, APIKey: a.apiKey, APIKeyEnv: a.apiKeyEnv, APIKeyFile: a.apiKeyFile, ContextLength: a.contextLength, MaximumOutputTokens: a.maxOutput, RequestTimeoutSeconds: a.requestTimeoutSeconds})
 	return c, r, e
 }
 func loadPrompt(a arguments, read func(string) (json.RawMessage, error)) (string, error) {

@@ -168,7 +168,7 @@ marinadoreview review --repo . --base origin/dev --head HEAD \
   --run-dir ./review-run/my-change --output result.json
 ```
 
-For a one-shot request, use `--provider anthropic --model claude-sonnet-5-5 --api-key-env ANTHROPIC_API_KEY` with the same `review` arguments. An explicit `--base-url` selects a custom endpoint; otherwise an existing Anthropic profile retains its endpoint and other profiles use the official URL.
+For a one-shot request, use `--provider anthropic --model claude-sonnet-5-5 --api-key-env ANTHROPIC_API_KEY` with the same `review` arguments. An explicit `--base-url` selects a custom endpoint; otherwise an existing Anthropic profile retains its endpoint and other profiles use the official URL. When switching a native Anthropic profile to an explicit compatible `--provider`, supply `--model`; the named provider preset supplies its URL and wire defaults unless `--base-url` overrides the URL. The generic `openai-compatible` provider requires `--base-url`. Supply a credential override when the saved profile has a credential, since it is bound to its original endpoint and backend.
 
 The run directory and result can contain source code; store them in a private location. Anthropic uses non-streaming strict JSON Schema completions. The CLI converts schema constraints unsupported by Anthropic to descriptions; the CLI still validates the response against its complete original schema. Model availability and limits are described in the [Anthropic model documentation](https://platform.claude.com/docs/en/about-claude/models/overview).
 

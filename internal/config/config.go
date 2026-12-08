@@ -77,6 +77,7 @@ type Route struct {
 // Overrides allows command options to replace selected routing settings without editing the config file.
 type Overrides struct {
 	Provider                                                         ProviderKind
+	ProviderDefaults                                                 *Profile
 	Primary, Fallback, BaseURL, Model, APIKey, APIKeyEnv, APIKeyFile string
 	NoFallback                                                       bool
 	ContextLength, MaximumOutputTokens                               int
@@ -246,6 +247,26 @@ func ResolveRouting(cfg Config, override Overrides) (Route, error) {
 	}
 	if override.Provider != ProviderUnspecified {
 		route.Primary.Profile.Provider = override.Provider
+		if override.Provider != ProviderAnthropic && route.Primary.Profile.Backend == "anthropic" {
+			if override.Model == "" {
+				return Route{}, errors.New("--model is required when switching from Anthropic")
+			}
+			if override.ProviderDefaults == nil {
+				return Route{}, errors.New("provider defaults are required when switching from Anthropic")
+			}
+			defaults := override.ProviderDefaults
+			if override.BaseURL == "" {
+				if defaults.BaseURL == "" {
+					return Route{}, errors.New("--base-url is required for this provider")
+				}
+				route.Primary.Profile.BaseURL = defaults.BaseURL
+			}
+			route.Primary.Profile.Backend = "openai-compatible"
+			route.Primary.Profile.ResponseFormat = defaults.ResponseFormat
+			route.Primary.Profile.OutputTokenParameter = defaults.OutputTokenParameter
+			route.Primary.Profile.Stream = defaults.Stream
+			route.Primary.Profile.ExtraParameters = defaults.ExtraParameters
+		}
 		if override.Provider == ProviderAnthropic {
 			wasAnthropic := route.Primary.Profile.Backend == "anthropic"
 			route.Primary.Profile.Backend = "anthropic"
