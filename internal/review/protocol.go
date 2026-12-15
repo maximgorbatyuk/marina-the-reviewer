@@ -36,6 +36,23 @@ func SystemPrompt(policy string) string {
 	return strings.TrimRight(policy, " \t\r\n") + "\n\n" + string(p)
 }
 
+var responseContractSuffix = "\n\nOutput contract. Return one JSON object matching this JSON Schema exactly.\n" + string(ResponseSchema())
+
+// ResponseContractPrompt puts the original schema in the model instructions as well as the transport.
+func ResponseContractPrompt(policy string) string {
+	return normalizeSystemPrompt(strings.TrimSuffix(policy, responseContractSuffix)) + responseContractSuffix
+}
+
+func normalizeSystemPrompt(policy string) string {
+	if policy == "" {
+		return DefaultSystemPrompt()
+	}
+	if strings.HasSuffix(policy, responseContractSuffix) || strings.HasSuffix(policy, strings.TrimPrefix(SystemPrompt(""), "\n\n")) {
+		return policy
+	}
+	return SystemPrompt(policy)
+}
+
 // Hash creates deterministic content identities for persisted and transmitted review data.
 func Hash(value string) string { b := sha256.Sum256([]byte(value)); return hex.EncodeToString(b[:]) }
 func marshal(v any) []byte {
@@ -161,11 +178,19 @@ func CountTokensContext(ctx context.Context, system, user string, schema json.Ra
 	if err != nil {
 		return TokenCount{}, err
 	}
-	schemaTokens, err := calibratedContext(ctx, string(schema))
+	schemaTokens, err := schemaReserveContext(ctx, schema)
 	if err != nil {
 		return TokenCount{}, err
 	}
-	return TokenCount{TemplatedInputTokens: systemTokens + userTokens + 256, SchemaReserveTokens: schemaTokens + 128, Method: "estimate:unicode-aware-1.5x+256-chat-overhead", Limitation: "No verified provider tokenizer is available. The estimate uses a 1.5 safety factor and relies on bounded context-overflow replanning.", SchemaTokenizationMethod: "estimate:unicode-aware-1.5x+128-wrapper"}, nil
+	return TokenCount{TemplatedInputTokens: systemTokens + userTokens + 256, SchemaReserveTokens: schemaTokens, Method: "estimate:unicode-aware-1.5x+256-chat-overhead", Limitation: "No verified provider tokenizer is available. The estimate uses a 1.5 safety factor and relies on bounded context-overflow replanning.", SchemaTokenizationMethod: "estimate:unicode-aware-1.5x+128-wrapper"}, nil
+}
+
+func schemaReserveContext(ctx context.Context, schema json.RawMessage) (int, error) {
+	if len(schema) == 0 {
+		return 0, ctx.Err()
+	}
+	tokens, err := calibratedContext(ctx, string(schema))
+	return tokens + 128, err
 }
 
 // FindingID derives a stable finding identity from validated run and evidence identities.

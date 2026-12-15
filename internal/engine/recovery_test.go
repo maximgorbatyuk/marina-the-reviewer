@@ -236,12 +236,15 @@ func TestCorrectionBudgetReplanRetainsRequestAttemptLimit(t *testing.T) {
 func TestContextReplanDoesNotResetSentCorrectionAllowance(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) == 2 {
+		switch calls.Add(1) {
+		case 1:
+			recoveryResponse(w, recoveryOutput([]string{}, ""))
+		case 2:
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"message":"context_length_exceeded"}}`))
-			return
+		default:
+			_, _ = w.Write([]byte(`{"choices":[]}`))
 		}
-		recoveryResponse(w, recoveryOutput([]string{}, ""))
 	}))
 	defer server.Close()
 	cfg, plan := recoveryPlan(t, server.URL, 1)
@@ -279,4 +282,255 @@ func TestContextReplanDoesNotResetSentCorrectionAllowance(t *testing.T) {
 		t.Fatalf("expected one split event after context overflow, got %d: %+v", splits, progress)
 	}
 
+}
+
+func TestInvalidReviewOutputContractAndCorrection(t *testing.T) {
+	const placeholder = `{"checkedBlockIds":["b1"],"strengths":[],"unconfirmedDependencies":[],"findings":[{"blockId":"b1","ruleId":"","invariantId":"","severity":"Warning","title":"","message":"","confidence":1,"evidence":[{"blockId":"b1","revision":"head","startLine":0,"endLine":0,"quote":""}],"requiredSymbolIds":[],"graphEdgeIds":[]}]}`
+	const finding = `{"checkedBlockIds":["b1"],"strengths":[],"unconfirmedDependencies":[],"findings":[{"blockId":"b1","ruleId":"PACKAGE_NAME_CHANGED","invariantId":"STABLE_PACKAGE_NAME","severity":"Warning","title":"Package name changed","message":"Importers must update references after the package declaration changes.","confidence":1,"evidence":[{"blockId":"b1","revision":"head","startLine":1,"endLine":1,"quote":"package changed"}],"requiredSymbolIds":[],"graphEdgeIds":[]}]}`
+	for _, tt := range []struct{ name, backend, format string }{
+		{"claude", "anthropic", "json_schema"},
+		{"json-object", "openai-compatible", "json_object"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					System   string
+					Messages []struct{ Role, Content string }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					w.WriteHeader(500)
+					return
+				}
+				system, user := body.System, ""
+				for _, message := range body.Messages {
+					switch message.Role {
+					case "system":
+						system = message.Content
+					case "user":
+						user = message.Content
+					}
+				}
+				if strings.Count(system, `"$defs"`) != 1 || !strings.Contains(system, `"confidence"`) || !strings.Contains(system, `"minimum":1`) {
+					t.Error("expected one complete canonical schema in the system prompt")
+				}
+				content := placeholder
+				if calls.Add(1) == 2 {
+					if !strings.Contains(user, "/findings/0/title minLength") || !strings.Contains(user, "/findings/0/evidence/0/startLine minimum") {
+						t.Error("correction omitted paths and keywords")
+					}
+					content = finding
+				}
+				if tt.backend == "anthropic" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]string{"type": "text", "text": content}}, "stop_reason": "end_turn"})
+					return
+				}
+				recoveryResponse(w, content)
+			}))
+			defer server.Close()
+			cfg, _ := routeFor(t, server.URL, "")
+			profile := cfg.Profiles["primary"]
+			profile.Backend, profile.ResponseFormat = tt.backend, tt.format
+			if tt.backend == "anthropic" {
+				t.Setenv("TEST_ANTHROPIC_TOKEN", "test-fixture")
+				profile.APIKeyEnv = "TEST_ANTHROPIC_TOKEN"
+			}
+			cfg.Profiles["primary"] = profile
+			route, err := config.ResolveRouting(cfg, config.Overrides{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := BuildDocument(document(), route, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(plan.Prepared.Batches[0].SystemPrompt, `"$defs"`) {
+				t.Error("initial text contract was not included in the prepared budget")
+			}
+			directory := filepath.Join(t.TempDir(), "run")
+			result, err := Run(t.Context(), plan, cfg, directory)
+			if err != nil || result.Status != "complete" || len(result.Result.Findings) != 1 || calls.Load() != 2 {
+				t.Fatalf("expected a complete, source-validated finding after one correction: status=%s calls=%d findings=%d err=%v", result.Status, calls.Load(), len(result.Result.Findings), err)
+			}
+		})
+	}
+}
+
+func TestInvalidReviewOutputSplitsAfterCorrection(t *testing.T) {
+	const invalidStrength = `{"checkedBlockIds":[],"findings":[],"strengths":[{"blockId":"b1","title":"ok","message":"ok","evidence":[{"filePath":"a.go","line":1,"text":"synthetic"}]}],"unconfirmedDependencies":[]}`
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids, user := recoveryRequest(t, r)
+		if calls.Add(1) <= 2 {
+			if strings.Contains(user, "Prior response:") && (!strings.Contains(user, "/strengths/0 required") || !strings.Contains(user, "/strengths/0/evidence/0 required")) {
+				t.Error("expected diagnostics for both the strength and its evidence")
+			}
+			recoveryResponse(w, invalidStrength)
+			return
+		}
+		if len(ids) != 1 || strings.Contains(user, "Prior response:") {
+			t.Error("expected smaller clean replacement requests")
+		}
+		recoveryResponse(w, recoveryOutput(ids, ""))
+	}))
+	defer server.Close()
+	cfg, plan := recoveryPlan(t, server.URL, 1)
+	document := plan.Document
+	document.Blocks = document.Blocks[:2]
+	for i := range document.Blocks {
+		document.Blocks[i].Head.Content = "package changed"
+	}
+	plan, err := BuildDocument(document, plan.Route, "", nil)
+	if err != nil || len(plan.Prepared.Batches) != 1 {
+		t.Fatalf("expected one small initial batch: %v", err)
+	}
+	directory := filepath.Join(t.TempDir(), "run")
+	result, err := Run(t.Context(), plan, cfg, directory)
+	if err != nil || result.Status != "complete" || calls.Load() != 4 || !reflect.DeepEqual(result.Result.CheckedBlockIDs, []string{"b1", "b2"}) {
+		t.Fatalf("expected full replacement coverage, got %s, checked=%d, calls=%d, err=%v", result.Status, len(result.Result.CheckedBlockIDs), calls.Load(), err)
+	}
+	before := calls.Load()
+	if _, err = Run(t.Context(), plan, cfg, directory); err != nil || calls.Load() != before {
+		t.Fatalf("resume repeated output recovery: %v", err)
+	}
+}
+
+func TestInvalidReviewOutputCanUseExplicitFallback(t *testing.T) {
+	for _, tCase := range []struct {
+		name       string
+		enabled    bool
+		output     string
+		diagnostic string
+	}{
+		{"default route keeps invalid output local", false, `{"wrong":"synthetic"}`, "checkedBlockIds"},
+		{"opt-in permits schema failure fallback", true, `{"wrong":"synthetic"}`, "checkedBlockIds"},
+		{"opt-in permits coverage failure fallback", true, recoveryOutput([]string{}, ""), "/checkedBlockIds"},
+		{"opt-in permits blank block ID fallback", true, recoveryOutput([]string{" "}, ""), "/checkedBlockIds"},
+	} {
+		t.Run(tCase.name, func(t *testing.T) {
+			var fallbackCalls atomic.Int32
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct{ Messages []struct{ Content string } }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) != 2 {
+					t.Error("invalid primary request")
+				} else if user := request.Messages[1].Content; strings.Contains(user, "Prior response:") {
+					instructions, _, _ := strings.Cut(user, "Prior response:")
+					if !strings.Contains(instructions, tCase.diagnostic) {
+						t.Errorf("correction lacks the expected diagnostic %q", tCase.diagnostic)
+					}
+				}
+				recoveryResponse(w, tCase.output)
+			}))
+			defer primary.Close()
+			fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fallbackCalls.Add(1)
+				okModel(w)
+			}))
+			defer fallback.Close()
+			cfg, route := routeFor(t, primary.URL, fallback.URL)
+			if tCase.enabled {
+				cfg.Routing.FallbackOn = []string{"invalid_output"}
+				var err error
+				route, err = config.ResolveRouting(cfg, config.Overrides{})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan, err := BuildDocument(document(), route, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			directory := filepath.Join(t.TempDir(), "run")
+			result, err := Run(t.Context(), plan, cfg, directory)
+			if tCase.enabled {
+				if err != nil || result.Status != "complete" || fallbackCalls.Load() != 1 || len(result.Attempts) != 3 {
+					t.Fatalf("fallback did not complete the batch: %s, %d, %v", result.Status, fallbackCalls.Load(), err)
+				}
+			} else if err == nil || result.Status != "failed" || fallbackCalls.Load() != 0 || !strings.Contains(strings.Join(result.Result.Limitations, "\n"), tCase.diagnostic) {
+				t.Fatalf("expected failure with a safe diagnostic: %s, %d, %v, %v", result.Status, fallbackCalls.Load(), err, result.Result.Limitations)
+			}
+		})
+	}
+}
+
+func TestLegacyPlanAddsResponseContractWithoutChangingSavedPlan(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content string
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) != 2 || !strings.Contains(body.Messages[0].Content, `"$defs"`) {
+			t.Error("expected a contracted request for a legacy plan")
+		}
+		calls.Add(1)
+		okModel(w)
+	}))
+	defer server.Close()
+	cfg, route := routeFor(t, server.URL, "")
+	plan, err := BuildDocument(document(), route, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Prepared, err = review.Plan(document(), options(route.Primary, "", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := json.Marshal(plan)
+	if err != nil || strings.Contains(plan.Prepared.Batches[0].SystemPrompt, `"$defs"`) {
+		t.Fatalf("invalid legacy plan fixture: %v", err)
+	}
+	directory := filepath.Join(t.TempDir(), "run")
+	for range 2 {
+		result, err := Run(t.Context(), plan, cfg, directory)
+		if err != nil || result.Status != "complete" || calls.Load() != 1 {
+			t.Fatalf("expected one completed request across resumes: %s, %d, %v", result.Status, calls.Load(), err)
+		}
+	}
+	after, err := json.Marshal(plan)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("execution modified the legacy plan")
+	}
+}
+
+func TestExhaustedOutputRecoveryPreservesCompletedBatch(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids, _ := recoveryRequest(t, r)
+		calls.Add(1)
+		if len(ids) == 1 && ids[0] == "b1" {
+			recoveryResponse(w, recoveryOutput(ids, ""))
+		} else {
+			recoveryResponse(w, `{"notAnOutput":true}`)
+		}
+	}))
+	defer server.Close()
+	cfg, _ := routeFor(t, server.URL, "")
+	profile := cfg.Profiles["primary"]
+	profile.ContextLength = 32000
+	profile.MaximumOutputTokens = 1024
+	cfg.Profiles["primary"] = profile
+	route, err := config.ResolveRouting(cfg, config.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := recoveryDocument()
+	doc.Blocks = doc.Blocks[:2]
+	for i := range doc.Blocks {
+		doc.Blocks[i].Head.Content = strings.Repeat("a", 25000)
+	}
+	plan, err := BuildDocument(doc, route, "", nil)
+	if err != nil || len(plan.Prepared.Batches) != 2 {
+		t.Fatalf("expected two isolated initial batches: %v", err)
+	}
+	directory := filepath.Join(t.TempDir(), "run")
+	for range 2 {
+		result, err := Run(t.Context(), plan, cfg, directory)
+		limitations := strings.Join(result.Result.Limitations, "\n")
+		if err == nil || result.Status != "partial" || !reflect.DeepEqual(result.Result.CheckedBlockIDs, []string{"b1"}) || !strings.Contains(limitations, "unchecked blocks: b2") || calls.Load() != 3 {
+			t.Fatalf("incomplete coverage was lost or repeated: %s, checked=%v, calls=%d, err=%v", result.Status, result.Result.CheckedBlockIDs, calls.Load(), err)
+		}
+	}
 }

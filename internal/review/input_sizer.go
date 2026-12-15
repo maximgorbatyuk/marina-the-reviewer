@@ -129,12 +129,12 @@ func newInputSizerContext(ctx context.Context, d Document, o PlanOptions) (*inpu
 	if err != nil {
 		return nil, err
 	}
-	schema, err := calibratedContext(ctx, string(ResponseSchema()))
+	schema, err := schemaReserveContext(ctx, o.wireSchema())
 	if err != nil {
 		return nil, err
 	}
 
-	s := &inputSizer{projector: projector, nodes: nodes, system: system, schema: schema + 128, all: map[string]GraphNode{}, aliases: map[string]string{}, nodeWeights: map[string]int{}, edgeWeights: make([]edgeSize, len(d.Graph.Edges)), sliceWeights: map[CodeSlice]int{}, blockWeights: map[string][]blockSize{}}
+	s := &inputSizer{projector: projector, nodes: nodes, system: system, schema: schema, all: map[string]GraphNode{}, aliases: map[string]string{}, nodeWeights: map[string]int{}, edgeWeights: make([]edgeSize, len(d.Graph.Edges)), sliceWeights: map[CodeSlice]int{}, blockWeights: map[string][]blockSize{}}
 	for _, n := range d.Graph.Nodes {
 		if err := poll.check(); err != nil {
 			return nil, err

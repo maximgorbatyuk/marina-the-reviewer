@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.13
+
+- Include the full output contract in model instructions and report validation failures with JSON paths.
+- Recover failed review batches with a targeted correction, bounded splitting, or a configured fallback.
+- Retain validated results and identify unchecked blocks when a review is incomplete.
+
 ## 0.3.12
 
 - Start a review in the terminal, select the head and base branches, and read validated findings in a scrollable report.

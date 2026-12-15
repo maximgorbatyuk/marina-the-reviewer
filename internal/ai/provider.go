@@ -23,13 +23,14 @@ import (
 
 // Request binds review prompts, response schema, and output limits for one inference call.
 type Request struct {
-	SystemPrompt        string
-	UserPrompt          string
-	Schema              json.RawMessage
-	MaximumOutputTokens int
-	OnPrepared          func(string, []byte) error
-	RedactionSecrets    map[string]string
-	OnReasoning         func(string)
+	SystemPrompt         string
+	UserPrompt           string
+	Schema               json.RawMessage
+	SchemaInSystemPrompt bool
+	MaximumOutputTokens  int
+	OnPrepared           func(string, []byte) error
+	RedactionSecrets     map[string]string
+	OnReasoning          func(string)
 }
 
 // Usage keeps missing provider token counts distinct from reported zero values.
@@ -59,9 +60,12 @@ type Error struct {
 	Status     int           `json:"status,omitempty"`
 	RetryAfter time.Duration `json:"-"`
 	Partial    *Response     `json:"-"`
+	cause      error
 }
 
 func (err *Error) Error() string { return err.Code + ": " + err.Message }
+
+func (err *Error) Unwrap() error { return err.cause }
 
 // IsRetryable identifies provider failures for which retry policy permits another attempt.
 func IsRetryable(err error) bool {
@@ -102,7 +106,9 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 	responseFormat := map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "architecture_review", "strict": true, "schema": responseSchema}}
 	if profile.ResponseFormat == "json_object" {
 		responseFormat = map[string]any{"type": "json_object"}
-		system += "\n\nReturn JSON that matches this schema exactly:\n" + string(input.Schema)
+		if !input.SchemaInSystemPrompt {
+			system += "\n\nReturn JSON that matches this schema exactly:\n" + string(input.Schema)
+		}
 	}
 	parameter := profile.OutputTokenParameter
 	if parameter == "" {
@@ -305,17 +311,25 @@ func Complete(ctx context.Context, provider config.ProviderSnapshot, token strin
 	if finish != "stop" {
 		return result, &Error{Code: "invalid_output", Message: "provider did not confirm a complete final answer", Partial: &result}
 	}
-	validate := func(value string) bool {
+	validate := func(value string) error {
 		var document any
-		return json.Unmarshal([]byte(value), &document) == nil && compiled.Validate(document) == nil
+		if err := json.Unmarshal([]byte(value), &document); err != nil {
+			return err
+		}
+		return compiled.Validate(document)
 	}
-	if !validate(content) {
-		if strings.TrimSpace(content) == "" && validate(reasoning) {
+	if invalid := validate(content); invalid != nil {
+		if strings.TrimSpace(content) == "" && validate(reasoning) == nil {
 			result.Output = json.RawMessage(reasoning)
 			result.RawOutput = reasoning
 			result.Channel = "reasoning_json"
 		} else {
-			return result, &Error{Code: "invalid_output", Message: "model output does not match the response schema", Partial: &result}
+			message := "model output is not valid JSON"
+			var schemaErr *jsonschema.ValidationError
+			if errors.As(invalid, &schemaErr) {
+				message = "model output does not match the response schema: " + summarizeValidation(schemaErr, compiled)
+			}
+			return result, &Error{Code: "invalid_output", Message: redact.Text(message, secrets), Partial: &result, cause: invalid}
 		}
 	}
 	return result, nil

@@ -95,7 +95,7 @@ func TestEngineReplanCancellationDoesNotSupersedeSource(t *testing.T) {
 	s := state{Works: []work{{ID: "parent", Role: "primary", Prepared: plan.Prepared.Batches[0]}}}
 	ctx := cancellationOnPoll(2, nil)
 	defer ctx.cancel()
-	replanned, err := replanWorkContext(ctx, &s, 0, route.Primary)
+	replanned, err := replanWorkContext(ctx, &s, 0, route.Primary, review.SplitBatchContext)
 	if replanned || !errors.Is(err, context.Canceled) {
 		t.Fatalf("split cancellation changed: replanned=%v err=%v", replanned, err)
 	}
