@@ -2,6 +2,7 @@ package review
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -75,6 +76,9 @@ func ImportRawOutput(raw json.RawMessage) (json.RawMessage, error) {
 	return raw, nil
 }
 
+// ErrCheckedBlockCoverage identifies a response that did not account for the whole batch.
+var ErrCheckedBlockCoverage = errors.New("checkedBlockIds must include every batch block ID exactly once")
+
 // Validate accepts findings only when their claims and evidence match the supplied prepared input.
 func Validate(prepared PreparedBatch, raw json.RawMessage, id Identity) (BatchResult, error) {
 	r := emptyResult()
@@ -106,7 +110,7 @@ func Validate(prepared PreparedBatch, raw json.RawMessage, id Identity) (BatchRe
 	}
 	r.CheckedBlockIDs, e = stringsField(root, "checkedBlockIds")
 	if e != nil {
-		return r, e
+		return r, ErrCheckedBlockCoverage
 	}
 	blocks := map[string]Block{}
 	for _, b := range prepared.Input.Batch.Blocks {
@@ -118,12 +122,12 @@ func Validate(prepared PreparedBatch, raw json.RawMessage, id Identity) (BatchRe
 	checked := map[string]bool{}
 	for _, v := range r.CheckedBlockIDs {
 		if _, ok := blocks[v]; !ok || checked[v] {
-			return r, fmt.Errorf("checkedBlockIds must include every batch block ID exactly once")
+			return r, ErrCheckedBlockCoverage
 		}
 		checked[v] = true
 	}
 	if len(checked) != len(blocks) {
-		return r, fmt.Errorf("checkedBlockIds must include every batch block ID exactly once")
+		return r, ErrCheckedBlockCoverage
 	}
 	r.UnconfirmedDependencies, e = stringsField(root, "unconfirmedDependencies")
 	if e != nil {

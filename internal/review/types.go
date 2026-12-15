@@ -262,6 +262,7 @@ type PreparedPlan struct {
 
 // PlanOptions supplies prompt and provider limits used to build prepared batches.
 type PlanOptions struct {
+	TextSchemaOnly                            bool
 	SystemPrompt                              string
 	ContextLength, OutputTokens, SafetyTokens int
 	Provider                                  string

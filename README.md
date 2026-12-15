@@ -107,6 +107,15 @@ If a configured fallback is allowed and the remaining deadline cannot fit a full
 primary retry plus its backoff, the CLI selects fallback instead of spending that
 window on another primary attempt. Without fallback, the retry policy is unchanged.
 
+Review requests include the full output schema in the system prompt and also
+use the configured response format. When the model returns invalid review JSON,
+the CLI requests one correction with the detected validation rules and paths.
+It can split the failed batch into smaller requests while retaining completed
+batches. With a fallback provider configured, add the optional categories
+`invalid_output` and `output_truncated` to `routing.fallbackOn` to allow that
+provider to accept failed batches after local recovery is exhausted.
+Incomplete results report the unchecked blocks in their limitations.
+
 For a selected MiMo model, the **Xiaomi MiMo** preset uses `stream=true`, `response_format=json_object`,
 `max_completion_tokens`, and `thinking.type=enabled`, as the Marina HTTP client
 does. JSON mode puts the review schema in the system message. It keeps the
@@ -241,7 +250,9 @@ After bounded retries, network errors, timeouts, HTTP 429 and HTTP 5xx can switc
 
 Timeout diagnostics distinguish missing response headers from an unfinished body. Body timeouts include elapsed time, received bytes, partial answer and reasoning byte counts, and whether a terminal finish reason arrived. These messages contain no provider text; the redacted response remains in the private archive.
 
-Authentication errors, invalid requests, invalid model output, rejected findings and cancellation do not trigger fallback. Invalid output can receive one correction. Context overflow can split a batch with replan depth limited to three. A correction that cannot fit the reserved context uses the same bounded split before sending a request. Switching providers preserves those counters. Resume does not repeat a request with an uncertain outcome after interruption; inspect the journal and start a fresh run if another request is wanted.
+Invalid model output can receive one correction and then be split into smaller review batches. An explicitly configured `invalid_output` or `output_truncated` fallback can take over when local recovery is exhausted. Authentication errors and invalid requests end the affected batch. Cancellation ends the run. Individual findings that fail evidence validation are recorded in the result limitations alongside accepted findings.
+
+Context overflow can split a batch with replan depth limited to three. A correction that cannot fit the reserved context uses the same bounded split before sending a request. Switching providers preserves those counters. Resume leaves requests with uncertain outcomes unresolved. Inspect the journal and start a fresh run if another request is wanted.
 
 ## Token usage
 

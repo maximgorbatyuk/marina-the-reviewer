@@ -39,11 +39,7 @@ func OutputBudget(contextLength, blocks int, provider string) int {
 	return min(ceiling, expected)
 }
 func normalizeOptions(o PlanOptions) PlanOptions {
-	if o.SystemPrompt == "" {
-		o.SystemPrompt = DefaultSystemPrompt()
-	} else if !strings.HasSuffix(o.SystemPrompt, strings.TrimPrefix(SystemPrompt(""), "\n\n")) {
-		o.SystemPrompt = SystemPrompt(o.SystemPrompt)
-	}
+	o.SystemPrompt = normalizeSystemPrompt(o.SystemPrompt)
 	if o.ContextLength == 0 {
 		o.ContextLength = config.DefaultContextLength
 	}
@@ -55,6 +51,13 @@ func normalizeOptions(o PlanOptions) PlanOptions {
 	}
 	return o
 }
+func (o PlanOptions) wireSchema() []byte {
+	if o.TextSchemaOnly {
+		return nil
+	}
+	return ResponseSchema()
+}
+
 func prepareBatch(d Document, b Batch, o PlanOptions) (PreparedBatch, error) {
 	return prepareBatchContext(context.Background(), d, b, o)
 }
@@ -74,7 +77,7 @@ func prepareBatchContext(ctx context.Context, d Document, b Batch, o PlanOptions
 	if err != nil {
 		return PreparedBatch{}, err
 	}
-	count, err := CountTokensContext(ctx, o.SystemPrompt, user, ResponseSchema())
+	count, err := CountTokensContext(ctx, o.SystemPrompt, user, o.wireSchema())
 	if err != nil {
 		return PreparedBatch{}, err
 	}
@@ -680,6 +683,16 @@ func SplitBatch(parent PreparedBatch, o PlanOptions) ([]PreparedBatch, error) {
 
 // SplitBatchContext reduces a rejected batch without losing its required changed source lines.
 func SplitBatchContext(ctx context.Context, parent PreparedBatch, o PlanOptions) ([]PreparedBatch, error) {
+	limit := min(parent.Budget.AvailableUserInputTokens, int(math.Floor(float64(parent.EstimatedInputTokens)*0.75)))
+	return splitBatchContext(ctx, parent, o, limit)
+}
+
+// SplitOutputBatchContext divides a batch within the provider budget after invalid output.
+func SplitOutputBatchContext(ctx context.Context, parent PreparedBatch, o PlanOptions) ([]PreparedBatch, error) {
+	return splitBatchContext(ctx, parent, o, 0)
+}
+
+func splitBatchContext(ctx context.Context, parent PreparedBatch, o PlanOptions, limit int) ([]PreparedBatch, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -699,7 +712,9 @@ func SplitBatchContext(ctx context.Context, parent PreparedBatch, o PlanOptions)
 		o.Task = parent.Input.Task
 	}
 	o = normalizeOptions(o)
-	limit := min(parent.Budget.AvailableUserInputTokens, int(math.Floor(float64(parent.EstimatedInputTokens)*0.75)))
+	if parent.Budget.EstimatedSchemaTokens == 0 {
+		o.TextSchemaOnly = true
+	}
 	d := Document{Version: 3, ManifestSha256: parent.Input.ManifestSha256, BaseSha: parent.Input.BaseSha, StartSha: parent.Input.StartSha, HeadSha: parent.Input.HeadSha, Blocks: parent.Input.Batch.Blocks, Graph: parent.Input.Graph, Coverage: Coverage{IsComplete: true}, Limitations: parent.Input.Limitations}
 	p, e := planContext(ctx, d, o, limit, true)
 	if e != nil {
@@ -735,7 +750,8 @@ func RefreshPreparedContext(ctx context.Context, b PreparedBatch) (PreparedBatch
 	}
 	b.UserPrompt = user
 	b.InputSha256 = Hash(b.UserPrompt)
-	count, err := CountTokensContext(ctx, b.SystemPrompt, b.UserPrompt, ResponseSchema())
+	schema := PlanOptions{TextSchemaOnly: b.Budget.EstimatedSchemaTokens == 0}.wireSchema()
+	count, err := CountTokensContext(ctx, b.SystemPrompt, b.UserPrompt, schema)
 	if err != nil {
 		return b, err
 	}

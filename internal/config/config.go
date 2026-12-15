@@ -163,6 +163,10 @@ func DefaultFallbackErrors() []string {
 	return []string{"network_error", "timeout", "rate_limit", "server_error"}
 }
 
+func allowsFallbackCode(code string) bool {
+	return contains(DefaultFallbackErrors(), code) || code == "invalid_output" || code == "output_truncated"
+}
+
 // Validate rejects inconsistent profiles and routing before any provider request.
 func (cfg Config) Validate() error {
 	if cfg.Version != 1 {
@@ -183,7 +187,7 @@ func (cfg Config) Validate() error {
 		}
 	}
 	for _, reason := range cfg.Routing.FallbackOn {
-		if !contains(DefaultFallbackErrors(), reason) {
+		if !allowsFallbackCode(reason) {
 			return errors.New("unsupported fallback error category")
 		}
 	}
@@ -570,7 +574,7 @@ func ValidateRoute(route Route) error {
 		}
 	}
 	for _, code := range route.FallbackOn {
-		if !contains(DefaultFallbackErrors(), code) {
+		if !allowsFallbackCode(code) {
 			return errors.New("unsupported fallback error category")
 		}
 	}
