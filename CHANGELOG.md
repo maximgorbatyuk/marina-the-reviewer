@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.14
+
+- Save a static HTML review report and open it in the default browser with `review --with-ui`.
+- Browse changed files and validated AI comments alongside the diff. Expand review details to inspect the system prompt, models, token counts, and timings.
+- Update the example agent skill to use `--with-ui` and tell the user before opening the report.
+
 ## 0.3.13
 
 - Include the full output contract in model instructions and report validation failures with JSON paths.
