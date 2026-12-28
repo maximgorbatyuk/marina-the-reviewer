@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.16
+
+- Skip retrying a batch when the model reports all expected blocks and returns one placeholder comment. Keep validated comments, record the rejection in the audit, and mark the review as partial.
+
 ## 0.3.15
 
 - Reject empty or placeholder AI comments, request a correction, and report incomplete reviews when invalid text remains.
