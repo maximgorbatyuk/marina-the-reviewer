@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.15
+
+- Reject empty or placeholder AI comments, request a correction, and report incomplete reviews when invalid text remains.
+- Navigate directly to findings and strengths from the HTML report, see when there are no findings, and return to the top from anywhere on the page.
+
 ## 0.3.14
 
 - Save a static HTML review report and open it in the default browser with `review --with-ui`.

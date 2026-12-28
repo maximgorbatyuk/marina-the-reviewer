@@ -31,10 +31,10 @@ type htmlReviewSource struct {
 type htmlReview struct {
 	Repository, Base, Head, Status string
 	Files                          []htmlReviewFile
+	Findings, Strengths            []htmlReviewComment
 	OtherComments                  []htmlReviewComment
 	Limitations                    []string
 	Added, Removed                 int
-	Findings, Strengths            int
 	Details                        htmlReviewDetails
 }
 
@@ -57,8 +57,12 @@ type htmlReviewLine struct {
 }
 
 type htmlReviewComment struct {
-	File, Title, Message, Label, Style string
-	OldLine, NewLine                   *int
+	ID, File, Title, Message, Label, Style string
+	OldLine, NewLine                       *int
+}
+
+func (r htmlReview) CommentCount() int {
+	return len(r.Findings) + len(r.Strengths)
 }
 
 func hasHTMLReview(status string) bool {
@@ -143,8 +147,8 @@ func openHTMLReview(ctx context.Context, path string) error {
 func newHTMLReview(snapshot review.Snapshot, result engine.Result, details engine.RunDetails) htmlReview {
 	page := htmlReview{
 		Repository: filepath.Base(snapshot.Repository), Base: snapshot.BaseSha, Head: snapshot.HeadSha, Status: result.Status,
-		Findings: len(result.Result.Findings), Strengths: len(result.Result.Strengths), Limitations: result.Result.Limitations,
-		Details: newHTMLReviewDetails(snapshot, result, details),
+		Limitations: result.Result.Limitations,
+		Details:     newHTMLReviewDetails(snapshot, result, details),
 	}
 	oldPaths, newPaths := map[string]int{}, map[string]int{}
 	for _, source := range snapshot.Files {
@@ -178,17 +182,21 @@ func newHTMLReview(snapshot review.Snapshot, result engine.Result, details engin
 		}
 	}
 	severity := map[int]string{1: "Warning", 2: "Error", 3: "Critical"}
-	for _, finding := range result.Result.Findings {
+	for i, finding := range result.Result.Findings {
 		label := severity[finding.Severity]
 		if label == "" {
 			label = "Finding"
 		}
-		place(htmlReviewComment{File: finding.FilePath, OldLine: finding.OldLine, NewLine: finding.NewLine,
-			Title: finding.Title, Message: finding.Message, Label: label, Style: "finding"})
+		comment := htmlReviewComment{ID: fmt.Sprintf("finding-%d", i+1), File: finding.FilePath, OldLine: finding.OldLine, NewLine: finding.NewLine,
+			Title: finding.Title, Message: finding.Message, Label: label, Style: "finding"}
+		place(comment)
+		page.Findings = append(page.Findings, comment)
 	}
-	for _, strength := range result.Result.Strengths {
-		place(htmlReviewComment{File: strength.FilePath, OldLine: strength.OldLine, NewLine: strength.NewLine,
-			Title: strength.Title, Message: strength.Message, Label: "Strength", Style: "strength"})
+	for i, strength := range result.Result.Strengths {
+		comment := htmlReviewComment{ID: fmt.Sprintf("strength-%d", i+1), File: strength.FilePath, OldLine: strength.OldLine, NewLine: strength.NewLine,
+			Title: strength.Title, Message: strength.Message, Label: "Strength", Style: "strength"}
+		place(comment)
+		page.Strengths = append(page.Strengths, comment)
 	}
 	return page
 }
