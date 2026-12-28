@@ -666,14 +666,22 @@ func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 			code := "success"
 			coverageFailure := false
 			var incompleteResult *review.BatchResult
-			if callErr == nil {
+			schemaKind, schemaIndex, schemaItemFailure := ai.SchemaViolationItem(callErr)
+			if callErr == nil || schemaItemFailure {
 				if observer != nil {
 					emit(Progress{Stage: "validate", Role: w.Role, Model: provider.Profile.Model, Attempt: w.Attempts})
 				}
 				validated, validationErr := review.Validate(w.Prepared, response.Output, review.Identity{RunID: plan.RunID, PassID: plan.PassID, ClusterID: w.ID, PolicyVersion: 2})
-				if validationErr == nil && validated.IsComplete {
+				if validationErr == nil && !validated.IsComplete {
+					rejected := validated.SingleInvalidCommentText()
+					// Schema violations outside the rejected comment still require recovery.
+					if rejected != nil && (callErr == nil || rejected.ResultKind == schemaKind && rejected.ItemIndex == schemaIndex) {
+						w.Result = &validated
+					}
+				}
+				if callErr == nil && validationErr == nil && validated.IsComplete {
 					w.Result = &validated
-				} else {
+				} else if callErr == nil {
 					message := "output failed source and coverage validation"
 					coverageFailure = errors.Is(validationErr, review.ErrCheckedBlockCoverage)
 					if coverageFailure {
@@ -699,7 +707,11 @@ func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 			archived.RawOutput, archived.Usage, archived.FinishReason, archived.Channel = rawOutput, response.Usage, response.FinishReason, response.Channel
 			archived.Code, archived.ElapsedMilliseconds, archived.OutcomeUnknown = code, a.ElapsedMilliseconds, ctx.Err() != nil
 			if callErr != nil {
-				archived.Diagnostic = &ArchiveDiagnostic{Message: redactText(callErr.Error(), tokens), RawResponse: rawResponse}
+				message := callErr.Error()
+				if schemaItemFailure && w.Result != nil {
+					message += "; " + w.Result.InvalidCommentTextDiagnostic()
+				}
+				archived.Diagnostic = &ArchiveDiagnostic{Message: redactText(message, tokens), RawResponse: rawResponse}
 				if providerErr != nil {
 					archived.Diagnostic.StatusCode = providerErr.Status
 					archived.Diagnostic.RetryAfterMilliseconds = providerErr.RetryAfter.Milliseconds()
@@ -710,7 +722,7 @@ func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 			if err = store.Event(a); err != nil {
 				return Result{}, err
 			}
-			if callErr == nil {
+			if w.Result != nil {
 				if err = store.Write(s); err != nil {
 					return Result{}, err
 				}

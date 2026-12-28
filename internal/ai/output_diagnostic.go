@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -9,6 +10,39 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
+
+// SchemaViolationItem identifies a single array item containing every schema violation.
+func SchemaViolationItem(err error) (string, int, bool) {
+	var root *jsonschema.ValidationError
+	if !errors.As(err, &root) {
+		return "", 0, false
+	}
+	var itemPath []string
+	var withinItem func(*jsonschema.ValidationError) bool
+	withinItem = func(failure *jsonschema.ValidationError) bool {
+		if len(failure.Causes) == 0 {
+			path := failure.InstanceLocation
+			if len(path) < 2 {
+				return false
+			}
+			if itemPath == nil {
+				itemPath = path[:2]
+			}
+			return slices.Equal(itemPath, path[:2])
+		}
+		for _, cause := range failure.Causes {
+			if !withinItem(cause) {
+				return false
+			}
+		}
+		return true
+	}
+	if !withinItem(root) {
+		return "", 0, false
+	}
+	index, err := strconv.Atoi(itemPath[1])
+	return itemPath[0], index, err == nil && index >= 0
+}
 
 func summarizeValidation(root *jsonschema.ValidationError, schema *jsonschema.Schema) string {
 	const maximumIssues = 8

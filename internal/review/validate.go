@@ -206,6 +206,21 @@ func (r BatchResult) InvalidCommentTextDiagnostic() string {
 	return strings.Join(reasons, "; ")
 }
 
+// SingleInvalidCommentText identifies an isolated placeholder candidate.
+func (r BatchResult) SingleInvalidCommentText() *CandidateDecision {
+	var rejected *CandidateDecision
+	for i := range r.Candidates {
+		candidate := &r.Candidates[i]
+		if candidate.ReasonCode == invalidCommentTextCode {
+			if rejected != nil {
+				return nil
+			}
+			rejected = candidate
+		}
+	}
+	return rejected
+}
+
 func readModelItem(raw json.RawMessage, kind string, index int) (modelItem, error) {
 	var item modelItem
 	req := []string{"blockId", "ruleId", "invariantId", "title", "message", "confidence", "evidence", "requiredSymbolIds", "graphEdgeIds"}
