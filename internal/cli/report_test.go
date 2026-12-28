@@ -16,7 +16,61 @@ import (
 	"time"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
+
+func TestHTMLCommentIndex(t *testing.T) {
+	line := 5
+	snapshot := review.Snapshot{Files: []review.FileSnapshot{
+		{NewPath: "main.go", Operation: "A", Hunks: []review.Hunk{{NewStart: line, NewCount: 1, Lines: []string{"+var count int"}}}},
+	}}
+	comments := review.BatchResult{
+		Findings: []review.Finding{
+			{FilePath: "main.go", NewLine: &line, Severity: 1, Title: "Incorrect total"},
+			{FilePath: "main.go", NewLine: &line, Severity: 2, Title: "Race on count"},
+		},
+		Strengths:  []review.Strength{{FilePath: "other.go", OldLine: &line, Title: "Clear names"}},
+		Candidates: []review.CandidateDecision{{State: "Rejected", Output: json.RawMessage(`{"title":"x","message":"x"}`)}},
+	}
+	render := func(result review.BatchResult) string {
+		t.Helper()
+		var html strings.Builder
+		if err := htmlReportTemplate.Execute(&html, newHTMLReview(snapshot, engine.Result{Status: "complete", Result: result}, engine.RunDetails{})); err != nil {
+			t.Fatal(err)
+		}
+		return html.String()
+	}
+	page := render(comments)
+	index, _, _ := strings.Cut(page, `class="file"`)
+	for _, want := range []string{"Комментарии (3)", "Замечания (2)", "Сильные стороны (1)", "Warning", "Error", "main.go", "Head line 5", "other.go", "Base line 5"} {
+		if !strings.Contains(index, want) {
+			t.Errorf("comment index missing %q", want)
+		}
+	}
+	for _, tt := range []struct{ id, title string }{
+		{"finding-1", "Incorrect total"},
+		{"finding-2", "Race on count"},
+		{"strength-1", "Clear names"},
+	} {
+		link := regexp.MustCompile(`(?s)<a href="#` + tt.id + `"[^>]*>(.*?)</a>`).FindStringSubmatch(index)
+		card := regexp.MustCompile(`(?s)<article id="`+tt.id+`"[^>]*>(.*?)</article>`).FindAllStringSubmatch(page, -1)
+		if link == nil || !strings.Contains(link[1], tt.title) || len(card) != 1 || !strings.Contains(card[0][1], tt.title) {
+			t.Errorf("missing or incorrect link and card for %s", tt.title)
+		}
+	}
+	if strings.Contains(page, "<h3>x</h3>") || strings.Count(page, "<article ") != 3 {
+		t.Error("expected only the three accepted cards")
+	}
+	empty := render(review.BatchResult{})
+	for _, want := range []string{"Комментарии (0)", "Замечаний нет", `href="#report-top"`, `id="report-top"`, "Наверх"} {
+		if !strings.Contains(empty, want) {
+			t.Errorf("empty report missing %q", want)
+		}
+	}
+	if strings.Contains(empty, "<article ") {
+		t.Error("empty report rendered a comment card")
+	}
+}
 
 func TestReviewWithUI(t *testing.T) {
 	dir := t.TempDir()

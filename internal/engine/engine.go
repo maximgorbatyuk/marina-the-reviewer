@@ -413,7 +413,7 @@ func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (R
 	return runObserved(ctx, plan, cfg, directory, nil, nil)
 }
 
-// ErrIncompleteReview reports that execution ended with incomplete coverage.
+// ErrIncompleteReview reports that execution ended without a complete validated review.
 var ErrIncompleteReview = errors.New("review is incomplete; inspect result limitations and the private run journal")
 
 // RunObserved reports in-memory progress while preserving the standard execution path.
@@ -665,18 +665,22 @@ func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 			w.Correction = ""
 			code := "success"
 			coverageFailure := false
+			var incompleteResult *review.BatchResult
 			if callErr == nil {
 				if observer != nil {
 					emit(Progress{Stage: "validate", Role: w.Role, Model: provider.Profile.Model, Attempt: w.Attempts})
 				}
 				validated, validationErr := review.Validate(w.Prepared, response.Output, review.Identity{RunID: plan.RunID, PassID: plan.PassID, ClusterID: w.ID, PolicyVersion: 2})
-				if validationErr == nil {
+				if validationErr == nil && validated.IsComplete {
 					w.Result = &validated
 				} else {
 					message := "output failed source and coverage validation"
 					coverageFailure = errors.Is(validationErr, review.ErrCheckedBlockCoverage)
 					if coverageFailure {
 						message = "/checkedBlockIds must include every batch block ID exactly once"
+					} else if validationErr == nil {
+						incompleteResult = &validated
+						message = validated.InvalidCommentTextDiagnostic()
 					}
 					callErr = &ai.Error{Code: "invalid_output", Message: message, Partial: &response}
 				}
@@ -818,7 +822,10 @@ func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 					w.Failure = "fallback_budget: failed batch does not fit the fallback provider"
 				}
 			}
-			if w.Failure == "" {
+			if incompleteResult != nil {
+				w.Result = incompleteResult
+			}
+			if w.Failure == "" && w.Result == nil {
 				w.Failure = code + ": review request failed"
 				if outputFailure {
 					w.Failure = diagnostic

@@ -85,6 +85,58 @@ func TestValidateEvidenceAndCandidateAudit(t *testing.T) {
 		t.Fatal("duplicate coverage accepted")
 	}
 }
+
+func TestValidateCommentText(t *testing.T) {
+	for _, tt := range []struct {
+		name, kind, title, message string
+		invalidFields              []string
+	}{
+		{"placeholder finding", "findings", "x", "x", []string{"title", "message"}},
+		{"placeholder strength", "strengths", "Resource cleanup", " ToDo: ", []string{"message"}},
+		{"empty title", "findings", "", "Handle EOF.", []string{"title"}},
+		{"blank message", "strengths", "Bounds check", " \t\n\u00a0", []string{"message"}},
+		{"concise finding", "findings", "Nil map", "Panics.", nil},
+		{"concise strength", "strengths", "O(1)", "TODOs remain visible.", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var output map[string][]json.RawMessage
+			if err := json.Unmarshal(findingRaw("  return 2;", 3), &output); err != nil {
+				t.Fatal(err)
+			}
+			var item map[string]any
+			if err := json.Unmarshal(output["findings"][0], &item); err != nil {
+				t.Fatal(err)
+			}
+			item["title"], item["message"], item["severity"] = tt.title, tt.message, "Warning"
+			if tt.kind == "strengths" {
+				delete(item, "severity")
+				output["findings"] = []json.RawMessage{}
+			}
+			output[tt.kind] = []json.RawMessage{marshal(item)}
+			r, err := Validate(sampleBatch(), marshal(output), Identity{})
+			if err != nil || len(r.Candidates) != 1 {
+				t.Fatalf("expected an audited candidate: %+v (%v)", r, err)
+			}
+			candidate := r.Candidates[0]
+			accepted := len(r.Findings) + len(r.Strengths)
+			if len(tt.invalidFields) == 0 {
+				if !r.IsComplete || accepted != 1 || candidate.State != "Accepted" {
+					t.Fatalf("concise comment rejected: %+v", r)
+				}
+				return
+			}
+			if r.IsComplete || accepted != 0 || r.RejectedItemCount != 1 || candidate.State != "Rejected" || candidate.ReasonCode != "INVALID_COMMENT_TEXT" {
+				t.Fatalf("invalid comment was not rejected: %+v", r)
+			}
+			for _, field := range tt.invalidFields {
+				if !strings.Contains(candidate.Reason, "/"+tt.kind+"/0/"+field) {
+					t.Errorf("audit is missing the rejected field %s: %+v", field, candidate)
+				}
+			}
+		})
+	}
+}
+
 func TestPlanSplitsWithoutLosingPrimarySource(t *testing.T) {
 	b := sampleBatch()
 	s := strings.Repeat(" int value = 1;\n", 1000)

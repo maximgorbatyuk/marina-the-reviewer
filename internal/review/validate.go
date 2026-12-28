@@ -79,6 +79,10 @@ func ImportRawOutput(raw json.RawMessage) (json.RawMessage, error) {
 // ErrCheckedBlockCoverage identifies a response that did not account for the whole batch.
 var ErrCheckedBlockCoverage = errors.New("checkedBlockIds must include every batch block ID exactly once")
 
+const invalidCommentTextCode = "INVALID_COMMENT_TEXT"
+
+var errInvalidCommentText = errors.New("must contain substantive text (empty or placeholder value)")
+
 // Validate accepts findings only when their claims and evidence match the supplied prepared input.
 func Validate(prepared PreparedBatch, raw json.RawMessage, id Identity) (BatchResult, error) {
 	r := emptyResult()
@@ -155,7 +159,7 @@ func Validate(prepared PreparedBatch, raw json.RawMessage, id Identity) (BatchRe
 		}
 		for index, rawItem := range items {
 			candidate := CandidateDecision{ReviewClusterID: id.ClusterID, ResultKind: kind, ItemIndex: index, Output: append(json.RawMessage(nil), rawItem...), State: "Accepted"}
-			item, e := readModelItem(rawItem, kind)
+			item, e := readModelItem(rawItem, kind, index)
 			if e == nil {
 				if b, ok := blocks[item.BlockID]; ok {
 					p := b.FilePath
@@ -172,6 +176,10 @@ func Validate(prepared PreparedBatch, raw json.RawMessage, id Identity) (BatchRe
 				candidate.State = "Rejected"
 				candidate.Reason = e.Error()
 				candidate.ReasonCode = rejectionCode(e.Error())
+				if errors.Is(e, errInvalidCommentText) {
+					candidate.ReasonCode = invalidCommentTextCode
+					r.IsComplete = false
+				}
 				candidate.Fingerprint = nil
 				r.RejectedItemCount++
 				r.Limitations = append(r.Limitations, "Rejected "+kind+": "+e.Error())
@@ -186,7 +194,19 @@ func Validate(prepared PreparedBatch, raw json.RawMessage, id Identity) (BatchRe
 	result.ModelOutputSha256 = &sum
 	return result, nil
 }
-func readModelItem(raw json.RawMessage, kind string) (modelItem, error) {
+
+// InvalidCommentTextDiagnostic returns the rejected text fields without echoing model content.
+func (r BatchResult) InvalidCommentTextDiagnostic() string {
+	var reasons []string
+	for _, candidate := range r.Candidates {
+		if candidate.ReasonCode == invalidCommentTextCode {
+			reasons = append(reasons, candidate.Reason)
+		}
+	}
+	return strings.Join(reasons, "; ")
+}
+
+func readModelItem(raw json.RawMessage, kind string, index int) (modelItem, error) {
 	var item modelItem
 	req := []string{"blockId", "ruleId", "invariantId", "title", "message", "confidence", "evidence", "requiredSymbolIds", "graphEdgeIds"}
 	if kind == "findings" {
@@ -198,6 +218,15 @@ func readModelItem(raw json.RawMessage, kind string) (modelItem, error) {
 	}
 	if e = json.Unmarshal(raw, &item); e != nil {
 		return item, fmt.Errorf("invalid result fields")
+	}
+	var fields []string
+	for _, field := range []struct{ name, value string }{{"title", item.Title}, {"message", item.Message}} {
+		if isPlaceholderText(field.value) {
+			fields = append(fields, fmt.Sprintf("/%s/%d/%s", kind, index, field.name))
+		}
+	}
+	if len(fields) != 0 {
+		return item, fmt.Errorf("%s %w", strings.Join(fields, " and "), errInvalidCommentText)
 	}
 	for _, v := range []struct {
 		k, value string
@@ -229,6 +258,17 @@ func readModelItem(raw json.RawMessage, kind string) (modelItem, error) {
 	}
 	return item, nil
 }
+
+func isPlaceholderText(value string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(value), ".:")
+	switch strings.ToLower(strings.TrimSpace(trimmed)) {
+	case "", "x", "xxx", "todo", "tbd", "fixme", "placeholder", "…":
+		return true
+	default:
+		return false
+	}
+}
+
 func bytesNull(v []byte) bool { return strings.TrimSpace(string(v)) == "null" }
 func validateItem(r *BatchResult, p PreparedBatch, g GraphProjection, blocks map[string]Block, item modelItem, kind string, index int, id Identity, c *CandidateDecision) error {
 	b, ok := blocks[item.BlockID]

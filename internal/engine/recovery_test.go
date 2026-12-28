@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -352,6 +353,94 @@ func TestInvalidReviewOutputContractAndCorrection(t *testing.T) {
 			result, err := Run(t.Context(), plan, cfg, directory)
 			if err != nil || result.Status != "complete" || len(result.Result.Findings) != 1 || calls.Load() != 2 {
 				t.Fatalf("expected a complete, source-validated finding after one correction: status=%s calls=%d findings=%d err=%v", result.Status, calls.Load(), len(result.Result.Findings), err)
+			}
+		})
+	}
+}
+
+func TestPlaceholderCommentRecovery(t *testing.T) {
+	const item = `{"blockId":"b1","ruleId":"BEHAVIOR","invariantId":"PACKAGE_NAME","severity":"Warning","title":%q,"message":%q,"confidence":1,"evidence":[{"blockId":"b1","revision":"head","startLine":1,"endLine":1,"quote":"package changed"}],"requiredSymbolIds":[],"graphEdgeIds":[]}`
+	placeholder := fmt.Sprintf(item, "x", "x")
+	finding := fmt.Sprintf(item, "Package renamed", "Update callers.")
+	output := func(items ...string) string {
+		return `{"checkedBlockIds":["b1"],"findings":[` + strings.Join(items, ",") + `],"strengths":[],"unconfirmedDependencies":[]}`
+	}
+	for _, tt := range []struct {
+		name, first, correction, status string
+		calls, retained                 int
+	}{
+		{"corrected", output(placeholder), output(finding), "complete", 2, 1},
+		{"empty correction", output(placeholder), output(), "complete", 2, 0},
+		{"exhausted", output(placeholder), output(placeholder), "partial", 2, 0},
+		{"exhausted with accepted finding", output(placeholder, finding), output(placeholder, finding), "partial", 2, 1},
+		{"empty review", output(), "", "complete", 1, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct{ Messages []struct{ Content string } }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 1 {
+					t.Errorf("invalid Anthropic request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				response := tt.first
+				if calls.Add(1) > 1 {
+					instructions, _, _ := strings.Cut(req.Messages[0].Content, "Prior response:")
+					for _, path := range []string{"/findings/0/title", "/findings/0/message"} {
+						if !strings.Contains(instructions, path) || !strings.Contains(instructions, "placeholder") {
+							t.Errorf("correction omitted the rejection reason for %s", path)
+						}
+					}
+					response = tt.correction
+				}
+				if err := json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]string{"type": "text", "text": response}}, "stop_reason": "end_turn"}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			cfg, _ := routeFor(t, server.URL, "")
+			profile := cfg.Profiles["primary"]
+			t.Setenv("TEST_ANTHROPIC_TOKEN", "test-fixture")
+			profile.Backend, profile.APIKeyEnv = "anthropic", "TEST_ANTHROPIC_TOKEN"
+			cfg.Profiles["primary"] = profile
+			route, err := config.ResolveRouting(cfg, config.Overrides{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := BuildDocument(document(), route, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(t.TempDir(), "run")
+			result, runErr := Run(t.Context(), plan, cfg, dir)
+			if result.Status != tt.status || len(result.Result.Findings) != tt.retained || int(calls.Load()) != tt.calls ||
+				(tt.status == "complete" && runErr != nil) || (tt.status == "partial" && !errors.Is(runErr, ErrIncompleteReview)) {
+				t.Fatalf("status=%s, findings=%+v, calls=%d, error=%v", result.Status, result.Result.Findings, calls.Load(), runErr)
+			}
+			for _, accepted := range result.Result.Findings {
+				if accepted.Title != "Package renamed" {
+					t.Errorf("retained an unexpected finding: %+v", accepted)
+				}
+			}
+			archive, err := ExportArchive(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.calls == 2 {
+				first, correction := archive.Attempts[0], archive.Attempts[1]
+				if first.Code != "invalid_output" || first.Diagnostic == nil || !strings.Contains(first.Diagnostic.Message, "/findings/0/title") ||
+					correction.Phase != "correction" || !strings.Contains(correction.UserPrompt, "/findings/0/message") {
+					t.Fatalf("archive is missing correction diagnostics: %+v", archive.Attempts)
+				}
+				if tt.status == "partial" && (correction.Diagnostic == nil || !strings.Contains(correction.Diagnostic.Message, "/findings/0/message") ||
+					!strings.Contains(strings.Join(result.Result.Limitations, "\n"), "/findings/0/title") || result.Result.RejectedItemCount != 1) {
+					t.Fatalf("exhausted correction is missing the rejection diagnostic: %+v", result.Result)
+				}
+			}
+			resumed, resumeErr := Run(t.Context(), plan, cfg, dir)
+			if resumed.Status != result.Status || !errors.Is(resumeErr, runErr) || int(calls.Load()) != tt.calls {
+				t.Fatalf("resume changed the result or repeated inference: status=%s, calls=%d, error=%v", resumed.Status, calls.Load(), resumeErr)
 			}
 		})
 	}
