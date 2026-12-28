@@ -286,8 +286,8 @@ func TestContextReplanDoesNotResetSentCorrectionAllowance(t *testing.T) {
 }
 
 func TestInvalidReviewOutputContractAndCorrection(t *testing.T) {
-	const placeholder = `{"checkedBlockIds":["b1"],"strengths":[],"unconfirmedDependencies":[],"findings":[{"blockId":"b1","ruleId":"","invariantId":"","severity":"Warning","title":"","message":"","confidence":1,"evidence":[{"blockId":"b1","revision":"head","startLine":0,"endLine":0,"quote":""}],"requiredSymbolIds":[],"graphEdgeIds":[]}]}`
 	const finding = `{"checkedBlockIds":["b1"],"strengths":[],"unconfirmedDependencies":[],"findings":[{"blockId":"b1","ruleId":"PACKAGE_NAME_CHANGED","invariantId":"STABLE_PACKAGE_NAME","severity":"Warning","title":"Package name changed","message":"Importers must update references after the package declaration changes.","confidence":1,"evidence":[{"blockId":"b1","revision":"head","startLine":1,"endLine":1,"quote":"package changed"}],"requiredSymbolIds":[],"graphEdgeIds":[]}]}`
+	invalid := strings.Replace(finding, `"startLine":1,"endLine":1`, `"startLine":0,"endLine":0`, 1)
 	for _, tt := range []struct{ name, backend, format string }{
 		{"claude", "anthropic", "json_schema"},
 		{"json-object", "openai-compatible", "json_object"},
@@ -316,9 +316,9 @@ func TestInvalidReviewOutputContractAndCorrection(t *testing.T) {
 				if strings.Count(system, `"$defs"`) != 1 || !strings.Contains(system, `"confidence"`) || !strings.Contains(system, `"minimum":1`) {
 					t.Error("expected one complete canonical schema in the system prompt")
 				}
-				content := placeholder
+				content := invalid
 				if calls.Add(1) == 2 {
-					if !strings.Contains(user, "/findings/0/title minLength") || !strings.Contains(user, "/findings/0/evidence/0/startLine minimum") {
+					if !strings.Contains(user, "/findings/0/evidence/0/endLine minimum") || !strings.Contains(user, "/findings/0/evidence/0/startLine minimum") {
 						t.Error("correction omitted paths and keywords")
 					}
 					content = finding
@@ -362,18 +362,28 @@ func TestPlaceholderCommentRecovery(t *testing.T) {
 	const item = `{"blockId":"b1","ruleId":"BEHAVIOR","invariantId":"PACKAGE_NAME","severity":"Warning","title":%q,"message":%q,"confidence":1,"evidence":[{"blockId":"b1","revision":"head","startLine":1,"endLine":1,"quote":"package changed"}],"requiredSymbolIds":[],"graphEdgeIds":[]}`
 	placeholder := fmt.Sprintf(item, "x", "x")
 	finding := fmt.Sprintf(item, "Package renamed", "Update callers.")
+	badEvidence := strings.Replace(finding, `"startLine":1`, `"startLine":0`, 1)
+	blankStrength := strings.NewReplacer(
+		`"severity":"Warning",`, "",
+		`"startLine":1,"endLine":1,"quote":"package changed"`, `"startLine":0,"endLine":0,"quote":""`,
+	).Replace(fmt.Sprintf(item, "", ""))
 	output := func(items ...string) string {
 		return `{"checkedBlockIds":["b1"],"findings":[` + strings.Join(items, ",") + `],"strengths":[],"unconfirmedDependencies":[]}`
 	}
 	for _, tt := range []struct {
-		name, first, correction, status string
-		calls, retained                 int
+		name, first, correction, status, diagnostic string
+		calls, retained, rejected                   int
 	}{
-		{"corrected", output(placeholder), output(finding), "complete", 2, 1},
-		{"empty correction", output(placeholder), output(), "complete", 2, 0},
-		{"exhausted", output(placeholder), output(placeholder), "partial", 2, 0},
-		{"exhausted with accepted finding", output(placeholder, finding), output(placeholder, finding), "partial", 2, 1},
-		{"empty review", output(), "", "complete", 1, 0},
+		{"single placeholder", output(placeholder), "", "partial", "/findings/0/title", 1, 0, 1},
+		{"single placeholder with accepted finding", output(placeholder, finding), "", "partial", "/findings/0/title", 1, 1, 1},
+		{"schema-invalid strength with accepted finding", strings.Replace(output(finding), `"strengths":[]`, `"strengths":[`+blankStrength+`]`, 1),
+			"", "partial", "/strengths/0/evidence/0/startLine minimum", 1, 1, 1},
+		{"missing coverage still corrects", strings.Replace(output(placeholder), `"checkedBlockIds":["b1"]`, `"checkedBlockIds":[]`, 1),
+			output(finding), "complete", "/checkedBlockIds", 2, 1, 0},
+		{"another item violates the schema", output(placeholder, badEvidence), output(finding), "complete", "/findings/1/evidence/0/startLine minimum", 2, 1, 0},
+		{"multiple placeholders still correct", output(placeholder, placeholder), output(), "complete", "/findings/0/title", 2, 0, 0},
+		{"multiple placeholders exhaust correction", output(placeholder, placeholder), output(placeholder, finding, placeholder), "partial", "/findings/0/title", 2, 1, 2},
+		{"empty review", output(), "", "complete", "", 1, 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -387,10 +397,8 @@ func TestPlaceholderCommentRecovery(t *testing.T) {
 				response := tt.first
 				if calls.Add(1) > 1 {
 					instructions, _, _ := strings.Cut(req.Messages[0].Content, "Prior response:")
-					for _, path := range []string{"/findings/0/title", "/findings/0/message"} {
-						if !strings.Contains(instructions, path) || !strings.Contains(instructions, "placeholder") {
-							t.Errorf("correction omitted the rejection reason for %s", path)
-						}
+					if tt.correction != "" && !strings.Contains(instructions, tt.diagnostic) {
+						t.Errorf("correction omitted the rejection reason for %s", tt.diagnostic)
 					}
 					response = tt.correction
 				}
@@ -427,15 +435,27 @@ func TestPlaceholderCommentRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tt.calls == 2 {
-				first, correction := archive.Attempts[0], archive.Attempts[1]
-				if first.Code != "invalid_output" || first.Diagnostic == nil || !strings.Contains(first.Diagnostic.Message, "/findings/0/title") ||
-					correction.Phase != "correction" || !strings.Contains(correction.UserPrompt, "/findings/0/message") {
-					t.Fatalf("archive is missing correction diagnostics: %+v", archive.Attempts)
+			if tt.diagnostic != "" {
+				first := archive.Attempts[0]
+				if first.Code != "invalid_output" || first.Diagnostic == nil || !strings.Contains(first.Diagnostic.Message, tt.diagnostic) {
+					t.Errorf("archive is missing the reason for rejecting %s: %+v", tt.diagnostic, first.Diagnostic)
 				}
-				if tt.status == "partial" && (correction.Diagnostic == nil || !strings.Contains(correction.Diagnostic.Message, "/findings/0/message") ||
-					!strings.Contains(strings.Join(result.Result.Limitations, "\n"), "/findings/0/title") || result.Result.RejectedItemCount != 1) {
-					t.Fatalf("exhausted correction is missing the rejection diagnostic: %+v", result.Result)
+			}
+			if tt.calls == 2 {
+				correction := archive.Attempts[1]
+				if correction.Phase != "correction" || !strings.Contains(correction.UserPrompt, tt.diagnostic) {
+					t.Errorf("archive is missing the correction for %s", tt.diagnostic)
+				}
+			}
+			if tt.status == "partial" {
+				batch := archive.Result.Result
+				if !reflect.DeepEqual(batch.CheckedBlockIDs, []string{"b1"}) || batch.RejectedItemCount != tt.rejected ||
+					len(batch.Strengths) != 0 || !strings.Contains(strings.Join(batch.Limitations, "\n"), "empty or placeholder value") {
+					t.Errorf("partial review lost coverage or the rejection reason: %+v", batch)
+				}
+				diagnostic := archive.Attempts[tt.calls-1].Diagnostic
+				if diagnostic == nil || !strings.Contains(diagnostic.Message, "empty or placeholder value") {
+					t.Errorf("archive attempt lost the placeholder diagnostic: %+v", diagnostic)
 				}
 			}
 			resumed, resumeErr := Run(t.Context(), plan, cfg, dir)
