@@ -61,17 +61,21 @@ Tell the user the comparison direction, SHAs, and selected profile/model before 
 
 ## Run the Review
 
-Store artifacts outside the reviewed repository in a separate private directory. Create a new directory for each new review and retain it for recovery. Example using the default user configuration:
+Always pass `--with-ui` to `marinadoreview review`. Before running the command, tell the user that it will save a static HTML report with the diff and AI comments and open it in their default browser. If the installed version lacks `--with-ui`, report that an update is required before starting the review.
+
+Create a separate private directory outside the reviewed repository for each new review and retain it for recovery. Run `review` from that directory so the CLI saves the HTML report in its `tmp/` subdirectory. Example using the default user configuration:
 
 ```sh
-review_root="$(rtk proxy mktemp -d /tmp/marinadoreview.XXXXXX)"
-rtk proxy marinadoreview review \
-  --repo "$review_repo" \
-  --base-sha "$review_base_sha" \
-  --start-sha "$review_target_sha" \
-  --head-sha "$review_head_sha" \
-  --run-dir "$review_root/execution" \
-  --output "$review_root/result.json"
+review_root="$(rtk proxy mktemp -d /tmp/marinadoreview.XXXXXX)" && (
+  cd "$review_root" && rtk proxy marinadoreview review \
+    --with-ui \
+    --repo "$review_repo" \
+    --base-sha "$review_base_sha" \
+    --start-sha "$review_target_sha" \
+    --head-sha "$review_head_sha" \
+    --run-dir "$review_root/execution" \
+    --output "$review_root/result.json"
+)
 ```
 
 For an explicitly selected configuration, add `--config '/absolute/path/to/config.json'`; for a selected profile, add `--profile PROFILE`. Preserve the configured fallback unless the user requests `--no-fallback` or a different `--fallback-profile`. Do not override the model, endpoint, prompt, or budgets unnecessarily.
@@ -124,7 +128,7 @@ Pass the same `--config` if needed. `run` uses the plan's fixed source, routing,
 
 Include the repository, `head → target` direction, three SHAs, CLI version, actual provider/model from the result or archive, and coverage status. Present findings first, ordered by severity: file, line in the relevant revision, problem, trigger condition, and consequences. Verify material conclusions against the pinned code; the current working branch may differ from the reviewed branch.
 
-Link to the local `result.json` and recovery directory. Artifacts contain source code and model responses; do not publish them or add them to Git. Do not fix code or post comments to GitLab/GitHub without a separate request. Explicitly state the limitations and that the reviewed project's tests were not run.
+Link to the local `result.json`, recovery directory, and HTML report when available. Read the absolute HTML path from the `HTML report:` diagnostic. If the CLI reports that browser launch failed, tell the user they can open the saved file from that link. Artifacts contain source code and model responses; do not publish them or add them to Git. Do not fix code or post comments to GitLab/GitHub without a separate request. Explicitly state the limitations and that the reviewed project's tests were not run.
 
 ## Example Requests
 

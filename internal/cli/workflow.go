@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/ai"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/config"
@@ -24,7 +25,7 @@ type arguments struct {
 	profile, fallback, baseURL, model, apiKey, apiKeyEnv, apiKeyFile              string
 	provider                                                                      string
 	runID, passID, clusterID, failOn                                              string
-	noFallback, json                                                              bool
+	noFallback, json, withUI                                                      bool
 	contextLength, maxOutput, batchIndex                                          int
 	requestTimeoutSeconds                                                         int
 	maxBytes                                                                      int64
@@ -202,6 +203,7 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	var value any
 	switch command {
 	case "prepare", "review":
+		startedAt := time.Now()
 		if (a.baseSHA != "" || a.startSHA != "" || a.headSHA != "") && (a.baseSHA == "" || a.startSHA == "" || a.headSHA == "") {
 			return fail(errors.New("exact replay requires --base-sha, --start-sha and --head-sha"), 2)
 		}
@@ -240,7 +242,11 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		if e != nil {
 			return fail(e, 5)
 		}
-		return executePlan(ctx, plan, cfg, a, out, errOut)
+		var reportSource *htmlReviewSource
+		if a.withUI {
+			reportSource = &htmlReviewSource{snapshot: snap, startedAt: startedAt}
+		}
+		return executePlan(ctx, plan, cfg, a, reportSource, out, errOut)
 	case "plan":
 		raw, e := read(a.input)
 		if e != nil {
@@ -344,7 +350,7 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			}
 			p.Route.RuntimeSecrets = map[string]string{p.Route.Primary.Name: token}
 		}
-		return executePlan(ctx, p, cfg, a, out, errOut)
+		return executePlan(ctx, p, cfg, a, nil, out, errOut)
 	case "validate":
 		raw, e := read(a.input)
 		if e != nil {
@@ -456,6 +462,9 @@ func parseArguments(command string, args []string, errOut io.Writer) (arguments,
 	f.StringVar(&a.config, "config", "", "provider configuration path")
 	f.StringVar(&a.runDir, "run-dir", "", "private resume directory")
 	f.StringVar(&a.artifactsDir, "artifacts-dir", "", "private version 2 artifact bundle and resume directory")
+	if command == "review" {
+		f.BoolVar(&a.withUI, "with-ui", false, "save a static HTML report in ./tmp and open it in the default browser")
+	}
 	f.StringVar(&a.exportDir, "export-dir", "", "new directory for a self-contained public bundle export")
 	f.Int64Var(&a.maxBundleUniqueBytes, "max-bundle-unique-bytes", runstore.MaximumBundleBytes, "maximum unique bundle bytes")
 	f.IntVar(&a.maxBundleParts, "max-bundle-parts", runstore.MaximumContentParts, "maximum unique bundle parts")
@@ -578,7 +587,7 @@ func loadPrompt(a arguments, read func(string) (json.RawMessage, error)) (string
 	return a.systemPrompt, nil
 }
 
-func executePlan(ctx context.Context, p engine.Plan, c config.Config, a arguments, out, errOut io.Writer) int {
+func executePlan(ctx context.Context, p engine.Plan, c config.Config, a arguments, reportSource *htmlReviewSource, out, errOut io.Writer) int {
 	if cancelled := contextExit(ctx, errOut); cancelled != 0 {
 		return cancelled
 	}
@@ -595,7 +604,15 @@ func executePlan(ctx context.Context, p engine.Plan, c config.Config, a argument
 		_, _ = fmt.Fprintln(errOut, "run directory could not be created")
 		return 5
 	}
-	result, err := engine.Run(ctx, p, c, dir)
+	var result engine.Result
+	var details engine.RunDetails
+	var err error
+	if reportSource != nil {
+		result, details, err = engine.RunWithDetails(ctx, p, c, dir)
+		details.StartedAt = reportSource.startedAt
+	} else {
+		result, err = engine.Run(ctx, p, c, dir)
+	}
 	if result.Kind == "" {
 		if cancelled := contextExit(ctx, errOut); cancelled != 0 {
 			return cancelled
@@ -640,6 +657,11 @@ func executePlan(ctx context.Context, p engine.Plan, c config.Config, a argument
 	}
 	if cancelled := contextExit(ctx, errOut); cancelled != 0 {
 		return cancelled
+	}
+	if reportSource != nil && hasHTMLReview(result.Status) {
+		if code := showHTMLReview(ctx, reportSource.snapshot, result, details, errOut); code != 0 {
+			return code
+		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(errOut, err)

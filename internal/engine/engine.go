@@ -410,14 +410,26 @@ func canonicalValuesEqualContext(ctx context.Context, expected, actual any) (boo
 
 // Run executes a validated plan while persisting enough state to resume interrupted work.
 func Run(ctx context.Context, plan Plan, cfg config.Config, directory string) (Result, error) {
-	return RunObserved(ctx, plan, cfg, directory, nil)
+	return runObserved(ctx, plan, cfg, directory, nil, nil)
 }
 
 // ErrIncompleteReview reports that execution ended with incomplete coverage.
 var ErrIncompleteReview = errors.New("review is incomplete; inspect result limitations and the private run journal")
 
 // RunObserved reports in-memory progress while preserving the standard execution path.
-func RunObserved(ctx context.Context, plan Plan, cfg config.Config, directory string, observer func(Progress)) (result Result, runErr error) {
+func RunObserved(ctx context.Context, plan Plan, cfg config.Config, directory string, observer func(Progress)) (Result, error) {
+	return runObserved(ctx, plan, cfg, directory, observer, nil)
+}
+
+// RunWithDetails returns the redacted prompts and execution times for a local report.
+func RunWithDetails(ctx context.Context, plan Plan, cfg config.Config, directory string) (Result, RunDetails, error) {
+	var details RunDetails
+	result, err := runObserved(ctx, plan, cfg, directory, nil, &details)
+	details.FinishedAt = time.Now()
+	return result, details, err
+}
+
+func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory string, observer func(Progress), details *RunDetails) (result Result, runErr error) {
 	if err := plan.ValidateContext(ctx); err != nil {
 		return Result{}, err
 	}
@@ -512,6 +524,9 @@ func RunObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 	}
 	if s.StartedAt.IsZero() {
 		return Result{}, errors.New("saved run has no execution deadline")
+	}
+	if details != nil {
+		defer func() { *details = runDetails(s) }()
 	}
 	if newRun || pending {
 		statistics := usage.Review{RunID: plan.RunID, PassID: plan.PassID, PlanHash: planHash, StartedAt: s.StartedAt, Status: "unfinished"}
