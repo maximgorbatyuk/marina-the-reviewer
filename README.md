@@ -193,6 +193,10 @@ marinadoreview review --repo . --base origin/dev --head HEAD \
 
 `--base` identifies the target tip. The CLI compares its merge-base with the pinned head and retains both comparison base and target tip. Update local refs before review if needed; no fetch runs automatically.
 
+Add `--with-ui` to `review` to save a static HTML report with the changed files, unified diff, and validated AI comments. A complete or partial review writes `tmp/<unix-timestamp>_<random-number>_marinadoreview_report.html` under the directory where you started the command. The CLI prints the absolute path to stderr and opens the file in your default browser. You can reopen it offline from that path. If the browser cannot start, the HTML file is still available. The CLI creates HTML reports only when `--with-ui` is set.
+
+Expand **Review details** below the diff to see the redacted system prompt, total review time, and the model, elapsed time, and available token counts for each request. The report includes retries and fallback requests and marks token totals as partial when counts are missing.
+
 For exact replay, supply all three commit references:
 
 ```sh

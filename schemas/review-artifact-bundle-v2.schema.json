@@ -112,6 +112,17 @@
         }
       ]
     },
+    "finishedAt": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "headSha": {
       "type": "string"
     },

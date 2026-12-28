@@ -313,7 +313,7 @@ func executeBundle(ctx context.Context, command string, a arguments, in io.Reade
 			if e != nil {
 				return fail("recovery", e)
 			}
-			return finishBundle(bundle, archive.Status, a, out, errOut)
+			return finishBundle(ctx, bundle, archive, a, out, errOut)
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return fail("recovery", e)
@@ -322,7 +322,7 @@ func executeBundle(ctx context.Context, command string, a arguments, in io.Reade
 		if e != nil {
 			return fail("recovery", e)
 		}
-		return finishBundle(bundle, archive.Status, a, out, errOut)
+		return finishBundle(ctx, bundle, archive, a, out, errOut)
 	} else if bundle.Manifest.Status == "running" || bundle.Manifest.Status == "unknown" || bundle.Manifest.Entries["result"].Sha256 != "" {
 		bundle.Manifest.Status = "unknown"
 		if e = bundle.SaveManifestContext(ctx); e != nil {
@@ -345,6 +345,8 @@ func executeBundle(ctx context.Context, command string, a arguments, in io.Reade
 		}
 		return fail("run", err)
 	}
+	finishedAt := time.Now().UTC()
+	bundle.Manifest.FinishedAt = &finishedAt
 	if err = bundle.SaveResult(result); err != nil {
 		return fail("result", err)
 	}
@@ -355,10 +357,11 @@ func executeBundle(ctx context.Context, command string, a arguments, in io.Reade
 	if err = ctx.Err(); err != nil {
 		return fail("run", err)
 	}
-	return finishBundle(bundle, archive.Status, a, out, errOut)
+	return finishBundle(ctx, bundle, archive, a, out, errOut)
 }
 
-func finishBundle(bundle *engine.BundleStore, status string, a arguments, out, errOut io.Writer) int {
+func finishBundle(ctx context.Context, bundle *engine.BundleStore, archive engine.BundleArchive, a arguments, out, errOut io.Writer) int {
+	status := archive.Status
 	if a.output != "" && a.output != "-" {
 		value := map[string]any{"schemaVersion": 2, "kind": "ReviewResultReference", "runId": bundle.Manifest.RunID, "passId": bundle.Manifest.PassID, "status": status, "resultRef": bundle.Manifest.Entries["result"]}
 		if err := runstore.AtomicJSON(a.output, value); err != nil {
@@ -367,11 +370,6 @@ func finishBundle(bundle *engine.BundleStore, status string, a arguments, out, e
 		}
 	}
 	if a.archiveOutput != "" {
-		var archive engine.BundleArchive
-		if err := bundle.Content.Decode(bundle.Manifest.Entries["archive"], &archive); err != nil {
-			_, _ = fmt.Fprintln(errOut, err)
-			return 5
-		}
 		if err := runstore.AtomicJSON(a.archiveOutput, archive); err != nil {
 			_, _ = fmt.Fprintln(errOut, err)
 			return 5
@@ -379,6 +377,27 @@ func finishBundle(bundle *engine.BundleStore, status string, a arguments, out, e
 	}
 	if code := outputValue(bundle.Manifest, "-", out, errOut); code != 0 {
 		return code
+	}
+	if a.withUI && hasHTMLReview(status) {
+		snapshot, err := bundle.SnapshotContext(ctx)
+		var result engine.Result
+		if err == nil {
+			err = bundle.Content.DecodeContext(ctx, archive.ResultRef, &result)
+		}
+		var details engine.RunDetails
+		if err == nil {
+			details, err = bundle.RunDetailsContext(ctx, archive)
+		}
+		if err != nil {
+			if code := contextExit(ctx, errOut); code != 0 {
+				return code
+			}
+			_, _ = fmt.Fprintln(errOut, "HTML report inputs could not be read:", err)
+			return 5
+		}
+		if code := showHTMLReview(ctx, snapshot.Snapshot, result, details, errOut); code != 0 {
+			return code
+		}
 	}
 	switch status {
 	case "complete":

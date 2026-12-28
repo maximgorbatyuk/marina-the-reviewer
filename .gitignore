@@ -1,6 +1,7 @@
 /bin/
 /dist/
 /artifacts/
+/tmp/*_marinadoreview_report.html
 /docs/plans/
 *.test
 *.prof

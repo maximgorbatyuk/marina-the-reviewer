@@ -63,6 +63,36 @@ type BundleArchive struct {
 	Outputs        []bundleOutput      `json:"outputs"`
 }
 
+// RunDetailsContext reads saved review timing and redacted prompts without loading request or response bodies.
+func (b *BundleStore) RunDetailsContext(ctx context.Context, archive BundleArchive) (RunDetails, error) {
+	details := RunDetails{StartedAt: b.Manifest.StartedAt}
+	if b.Manifest.FinishedAt != nil {
+		details.FinishedAt = *b.Manifest.FinishedAt
+	}
+	seen := map[string]bool{}
+	for _, raw := range archive.Attempts {
+		var attempt struct {
+			SystemPromptRef runstore.ContentRef `json:"systemPromptRef"`
+		}
+		if err := json.Unmarshal(raw, &attempt); err != nil {
+			return RunDetails{}, err
+		}
+		ref := attempt.SystemPromptRef
+		if seen[ref.Sha256] {
+			continue
+		}
+		prompt, err := b.Content.BytesContext(ctx, ref)
+		if err != nil {
+			return RunDetails{}, err
+		}
+		if len(prompt) > 0 {
+			details.SystemPrompts = append(details.SystemPrompts, string(prompt))
+		}
+		seen[ref.Sha256] = true
+	}
+	return details, ctx.Err()
+}
+
 // Encode packs execution state into content references for bounded private storage.
 func (b *BundleStore) Encode(value any) ([]byte, error) {
 	s, ok := value.(state)

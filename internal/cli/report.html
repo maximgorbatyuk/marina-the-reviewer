@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Review · {{.Repository}} · Marina Do Review</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --surface: #fff;
+      --subtle: #f4f6f9;
+      --line: #d6dde6;
+      --ink: #192638;
+      --muted: #4f6073;
+      --link: #2859a4;
+      --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font: 15px/1.55 system-ui, sans-serif;
+      color: var(--ink);
+      background: #f8fafc;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { min-height: 100vh; margin: 0; display: flex; flex-direction: column; }
+    a { color: var(--link); text-underline-offset: .2em; }
+    a:focus-visible, summary:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+    code, pre { font-family: var(--mono); }
+    h1, h2, h3, p { margin: 0; }
+    .container { width: min(100% - 64px, 1440px); margin-inline: auto; }
+    .overview { background: var(--surface); border-bottom: 1px solid var(--line); }
+    .overview .container { padding-block: 28px 24px; }
+    .repository { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+    .heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+    h1 { font-size: clamp(1.8rem, 4vw, 2.45rem); letter-spacing: -.035em; }
+    .badge { border-radius: 5px; font-size: .75rem; font-weight: 650; padding: 2px 7px; white-space: nowrap; }
+    .complete, .strength { color: #185b3b; background: #e6f5eb; }
+    .partial, .finding { color: #794512; background: #fff0d4; }
+    .metadata, .stats { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
+    .metadata { margin-top: 8px; color: var(--muted); font-size: .85rem; }
+    .metadata code { background: var(--subtle); color: var(--ink); border-radius: 4px; padding: 2px 5px; }
+    .stats { font-size: .85rem; font-variant-numeric: tabular-nums; }
+    .plus { color: #1b633d; }
+    .minus { color: #a12d39; }
+    .layout { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); gap: 24px; align-items: start; padding-block: 24px 40px; }
+    .files, .file, .review-notes { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; }
+    .files { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; }
+    .files h2, .file-heading { background: var(--subtle); border-bottom: 1px solid var(--line); }
+    .files h2 { position: sticky; top: 0; margin: 0; padding: 10px 14px; font-size: .9rem; }
+    .files ol { list-style: none; margin: 0; padding: 4px; }
+    .files a { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 4px; text-decoration: none; }
+    .files a:hover { background: #eaf0f8; text-decoration: underline; }
+    .files code { overflow-wrap: anywhere; font-size: .8rem; }
+    .count { color: var(--muted); font-size: .75rem; white-space: nowrap; }
+    .file { margin-block: 0 18px; scroll-margin-top: 16px; }
+    .file:target { outline: 2px solid var(--link); outline-offset: 2px; }
+    .file-heading { display: flex; justify-content: space-between; gap: 4px 16px; flex-wrap: wrap; align-items: baseline; border-radius: 7px 7px 0 0; padding: 10px 14px; }
+    .file-heading h2 { font-size: .92rem; overflow-wrap: anywhere; }
+    .previous-path { color: var(--muted); }
+    .diff { overflow-x: auto; }
+    .hunk { width: max-content; min-width: 100%; font: .84rem/1.65 var(--mono); }
+    .hunk-heading { padding: 4px 12px; color: #325071; background: #e8eff8; white-space: pre; }
+    .diff-line { display: grid; grid-template-columns: 4.4em 4.4em 2em 1fr; }
+    .diff-line .number { text-align: right; padding-inline: 4px 9px; color: var(--muted); user-select: none; border-right: 1px solid rgb(25 38 56 / 8%); }
+    .diff-line .sign { text-align: center; user-select: none; }
+    .diff-line code { padding-right: 16px; white-space: pre; tab-size: 4; }
+    .removed { background: #ffe8e9; }
+    .removed .number { background: #ffdcde; }
+    .removed .sign { color: #a12d39; }
+    .added { background: #e4f6e9; }
+    .added .number { background: #d6f0de; }
+    .added .sign { color: #1b633d; }
+    .comments { display: grid; gap: 8px; padding: 12px 14px; }
+    .inline { border-block: 1px solid var(--line); }
+    .comment { font: .88rem/1.55 system-ui, sans-serif; background: var(--surface); border: 1px solid var(--line); border-left: 3px solid #b56b1d; border-radius: 5px; padding: 10px 12px; }
+    .inline .comment { width: min(100%, 76ch, 65vw); }
+    .comment.strength { color: var(--ink); border-left-color: #318458; }
+    .comment-context { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; color: var(--muted); margin-bottom: 3px; font-size: .78rem; }
+    .comment h3 { font-size: .93rem; overflow-wrap: anywhere; }
+    .comment p { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .review-notes { margin-bottom: 18px; padding: 10px 14px; overflow-wrap: anywhere; }
+    .review-notes h2 { font-size: .95rem; }
+    .review-notes .comments { padding-inline: 0; }
+    .review-notes ul { margin-block: 6px 0; padding-left: 20px; }
+    .review-details { margin-bottom: 0; }
+    .review-details summary { cursor: pointer; font-weight: 650; }
+    .review-details[open] summary { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+    .detail-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px 16px; margin-block: 14px; }
+    .detail-fields dt, .detail-note { color: var(--muted); font-size: .8rem; }
+    .detail-fields dd { margin: 2px 0 0; font-size: .85rem; }
+    .review-details h3 { font-size: .9rem; margin-top: 16px; }
+    .request-usage { overflow-x: auto; margin-block: 6px; }
+    .request-usage table { border-collapse: collapse; width: 100%; font-size: .83rem; }
+    .request-usage th, .request-usage td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: start; }
+    .request-usage thead, .request-usage tfoot { background: var(--subtle); font-weight: 650; }
+    .request-usage :is(thead, tfoot) th { white-space: nowrap; }
+    .request-usage :is(thead, tbody) :is(th, td):nth-last-child(-n + 4), .request-usage tfoot td { text-align: end; font-variant-numeric: tabular-nums; }
+    .request-duration { white-space: nowrap; }
+    .request-usage small { display: block; color: var(--muted); }
+    .system-prompt { max-height: 32rem; overflow: auto; white-space: pre-wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--subtle); font-size: .8rem; margin: 6px 0 0; }
+    .empty { color: var(--muted); padding: 12px 14px; }
+    .raw-diff { margin: 0; padding: 10px 14px; font-size: .84rem; }
+    .report-footer { margin-top: auto; padding-block: clamp(24px, 4vw, 44px); background: #101f38; color: #fff; }
+    .footer-columns { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); gap: clamp(12px, 3vw, 40px); }
+    .footer-brand { font-size: clamp(1.4rem, 3.25vw, 2.25rem); line-height: 1.14; font-weight: 750; letter-spacing: -.035em; }
+    .footer-columns h2 { font-size: .9rem; margin-bottom: 5px; }
+    .footer-columns a { color: #fff; font-size: .85rem; text-decoration-color: #9eacc1; }
+    .footer-columns a:hover { text-decoration-color: #fff; }
+    .footer-columns a:focus-visible { outline-color: #fff; }
+    @media (max-width: 820px) {
+      .container { width: calc(100% - 32px); }
+      .layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+      .files { position: static; max-height: 42vh; }
+      .inline .comment { width: min(100%, 76ch, calc(100vw - 64px)); }
+      .diff-line { grid-template-columns: 3em 3em 1.5em 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="overview">
+    <div class="container">
+      <p class="repository">{{.Repository}}</p>
+      <div class="heading">
+        <h1>Review report</h1>
+        {{if eq .Status "complete"}}<span class="badge complete">Complete</span>{{else}}<span class="badge partial">Partial</span>{{end}}
+      </div>
+      <div class="metadata">
+        <span>Base <code title="{{.Base}}">{{printf "%.12s" .Base}}</code> → Head <code title="{{.Head}}">{{printf "%.12s" .Head}}</code></span>
+        <span>{{len .Files}} changed {{if eq (len .Files) 1}}file{{else}}files{{end}}</span>
+        <span class="stats"><span class="plus">+{{.Added}}</span><span class="minus">−{{.Removed}}</span></span>
+        <span>{{.Findings}} {{if eq .Findings 1}}AI finding{{else}}AI findings{{end}}{{if .Strengths}} · {{.Strengths}} {{if eq .Strengths 1}}strength{{else}}strengths{{end}}{{end}}</span>
+      </div>
+    </div>
+  </header>
+  <div class="container layout">
+    <nav class="files" aria-labelledby="file-list">
+      <h2 id="file-list">Changed files</h2>
+      {{if .Files}}
+      <ol>
+        {{range .Files}}
+        <li><a href="#{{.ID}}"><code>{{.Path}}</code>{{if .CommentCount}}<span class="count" aria-label="{{.CommentCount}} comments">{{.CommentCount}}</span>{{end}}</a></li>
+        {{end}}
+      </ol>
+      {{else}}<p class="empty">No changed files.</p>{{end}}
+    </nav>
+    <main aria-label="Code review">
+      {{if .Limitations}}
+      <details class="review-notes"{{if eq .Status "partial"}} open{{end}}>
+        <summary>Review limitations ({{len .Limitations}})</summary>
+        <ul>{{range .Limitations}}<li>{{.}}</li>{{end}}</ul>
+      </details>
+      {{end}}
+      {{if .OtherComments}}
+      <section class="review-notes">
+        <h2>Other AI comments</h2>
+        <div class="comments">{{range .OtherComments}}{{template "comment" .}}{{end}}</div>
+      </section>
+      {{end}}
+      {{range .Files}}
+      <section class="file" id="{{.ID}}" aria-labelledby="{{.ID}}-path">
+        <header class="file-heading">
+          <h2 id="{{.ID}}-path">{{if .PreviousPath}}<code class="previous-path">{{.PreviousPath}}</code> → {{end}}<code>{{.Path}}</code></h2>
+          <div class="stats">{{if .Operation}}<span>{{.Operation}}</span>{{end}}{{if .Hunks}}<span class="plus">+{{.Added}}</span><span class="minus">−{{.Removed}}</span>{{end}}</div>
+        </header>
+        {{if .Comments}}<div class="comments">{{range .Comments}}{{template "comment" .}}{{end}}</div>{{end}}
+        {{if .SkipReason}}<p class="empty">{{.SkipReason}}</p>
+        {{else if .Hunks}}
+        <div class="diff" role="region" aria-label="Unified diff for {{.Path}}" tabindex="0">
+          {{range .Hunks}}
+          <div class="hunk">
+            <div class="hunk-heading">{{.Header}}</div>
+            {{range .Lines}}
+            <div class="diff-line {{.Style}}"><span class="number" aria-label="{{if .OldLine}}Base line {{.OldLine}}{{end}}">{{if .OldLine}}{{.OldLine}}{{end}}</span><span class="number" aria-label="{{if .NewLine}}Head line {{.NewLine}}{{end}}">{{if .NewLine}}{{.NewLine}}{{end}}</span><span class="sign">{{.Sign}}</span><code>{{.Text}}</code></div>
+            {{if .Comments}}<div class="comments inline">{{range .Comments}}{{template "comment" .}}{{end}}</div>{{end}}
+            {{end}}
+          </div>
+          {{end}}
+        </div>
+        {{else if .Metadata}}<div class="diff"><pre class="raw-diff">{{.Metadata}}</pre></div>
+        {{else}}<p class="empty">No textual diff.</p>{{end}}
+      </section>
+      {{end}}
+      {{template "review-details" .Details}}
+    </main>
+  </div>
+  <footer class="report-footer">
+    <div class="container footer-columns">
+      <p class="footer-brand">Marina Do Review</p>
+      <div lang="ru">
+        <h2>Ссылки</h2>
+        <a href="https://github.com/maximgorbatyuk/marina-the-reviewer" aria-label="Репозиторий GitHub">GitHub</a>
+      </div>
+      <div lang="ru">
+        <h2>О нас</h2>
+        <a href="https://github.com/maximgorbatyuk">Профиль GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
+{{define "comment"}}
+<article class="comment {{.Style}}">
+  <div class="comment-context">
+    <span class="badge {{.Style}}">{{.Label}}</span>
+    {{if .File}}<code>{{.File}}</code>{{end}}
+    {{if .OldLine}}<span>Base line {{.OldLine}}</span>{{end}}
+    {{if .NewLine}}<span>Head line {{.NewLine}}</span>{{end}}
+  </div>
+  <h3>{{.Title}}</h3>
+  <p>{{.Message}}</p>
+</article>
+{{end}}
+{{define "review-details"}}
+<details class="review-notes review-details">
+  <summary>Review details</summary>
+  <dl class="detail-fields">
+    {{if .StartedAt}}<div><dt>Started</dt><dd>{{.StartedAt}}</dd></div>{{end}}
+    <div><dt>Review duration</dt><dd>{{.Duration}}</dd></div>
+    <div><dt>Review ID</dt><dd><code>{{.RunID}}</code></dd></div>
+    <div><dt>Target commit</dt><dd><code>{{.Target}}</code></dd></div>
+    <div><dt>CLI version</dt><dd><code>{{.Version}}</code></dd></div>
+    <div><dt>Checked blocks</dt><dd>{{.CheckedBlocks}}</dd></div>
+    <div><dt>Rejected candidates</dt><dd>{{.RejectedItems}}</dd></div>
+  </dl>
+  {{if .Attempts}}
+  <h3 id="ai-requests">AI requests ({{len .Attempts}})</h3>
+  <div class="request-usage" role="region" aria-labelledby="ai-requests" tabindex="0">
+    <table aria-labelledby="ai-requests">
+      <thead><tr><th scope="col">Model and profile</th><th scope="col">Outcome</th><th scope="col">Duration</th><th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Total tokens</th></tr></thead>
+      <tbody>
+        {{range .Attempts}}
+        <tr>
+          <td><strong>{{.Model}}</strong><small>{{.Profile}} · {{.Role}}{{if gt .Number 1}} · attempt {{.Number}}{{end}}</small></td>
+          <td>{{.Outcome}}{{if eq .Phase "correction"}}<small>Correction</small>{{end}}</td>
+          <td class="request-duration">{{.Duration}}</td>
+          <td>{{template "token-count" .Tokens.Input}}</td><td>{{template "token-count" .Tokens.Output}}</td><td>{{template "token-count" .Tokens.Total}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+      <tfoot><tr><th scope="row" colspan="3">Reported totals</th><td>{{template "token-count" .Totals.Input}}</td><td>{{template "token-count" .Totals.Output}}</td><td>{{template "token-count" .Totals.Total}}</td></tr></tfoot>
+    </table>
+  </div>
+  {{if .PartialUsage}}
+  <p class="detail-note">{{if or .Totals.Input .Totals.Output .Totals.Total}}Token totals are partial. They sum the available counts.{{else}}No token counts were reported.{{end}}</p>
+  {{end}}
+  {{else}}<p class="detail-note">No AI requests were made.</p>{{end}}
+  {{if .Prompts}}
+  <h3 id="system-prompt">{{if eq (len .Prompts) 1}}System prompt{{else}}System prompts ({{len .Prompts}}){{end}}</h3>
+  {{range .Prompts}}<pre class="system-prompt" aria-labelledby="system-prompt" tabindex="0">{{.}}</pre>{{end}}
+  {{end}}
+</details>
+{{end}}
+{{define "token-count"}}{{if .}}{{.}}{{else}}—{{end}}{{end}}

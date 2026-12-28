@@ -36,6 +36,7 @@ type ArtifactBundle struct {
 	PlanFileSha256   string                         `json:"planFileSha256"`
 	Status           string                         `json:"status"`
 	StartedAt        time.Time                      `json:"startedAt"`
+	FinishedAt       *time.Time                     `json:"finishedAt,omitempty"`
 	DeadlineSeconds  int                            `json:"deadlineSeconds"`
 	ResourcePolicy   BundleResourcePolicy           `json:"resourcePolicy"`
 	Exporter         *Producer                      `json:"exporter,omitempty"`

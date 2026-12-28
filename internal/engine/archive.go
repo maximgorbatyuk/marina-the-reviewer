@@ -83,6 +83,25 @@ type ArchiveAttempt struct {
 	OutcomeUnknown           bool               `json:"outcomeUnknown"`
 }
 
+// RunDetails supplies review timing and redacted system prompts for local reports.
+type RunDetails struct {
+	StartedAt     time.Time
+	FinishedAt    time.Time
+	SystemPrompts []string
+}
+
+func runDetails(saved state) RunDetails {
+	details := RunDetails{StartedAt: saved.StartedAt}
+	seen := map[string]bool{}
+	for _, attempt := range saved.ArchiveAttempts {
+		if prompt := attempt.SystemPrompt; prompt != "" && !seen[prompt] {
+			details.SystemPrompts = append(details.SystemPrompts, prompt)
+			seen[prompt] = true
+		}
+	}
+	return details
+}
+
 func (archive ExecutionArchive) Write(path string) error {
 	return runstore.AtomicJSONLimit(path, archive, runstore.MaximumExecutionDocumentBytes)
 }
