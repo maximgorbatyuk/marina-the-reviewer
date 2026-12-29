@@ -22,6 +22,14 @@ type functionMetrics struct {
 	position                                    Range
 	values                                      map[RuleID]int
 	bodyReason                                  string
+	ruleReasons                                 map[RuleID]string
+}
+
+func (f functionMetrics) limitation(id RuleID) string {
+	if reason := f.ruleReasons[id]; reason != "" {
+		return reason
+	}
+	return f.bodyReason
 }
 
 type structuralFileResult struct {
@@ -167,14 +175,18 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 			}
 			value, measured := match.function.values[id]
 			if !measured {
-				result.limitRule(id, match.function.bodyReason)
+				reason := match.function.limitation(id)
+				if reason == "" {
+					reason = string(language) + "_metric_unavailable"
+				}
+				result.limitRule(id, reason)
 				continue
 			}
 			var previous *int
 			if match.before != nil {
 				old, measured := match.before.values[id]
 				if !measured {
-					reason := match.before.bodyReason
+					reason := match.before.limitation(id)
 					if reason == "" {
 						reason = string(language) + "_symbol_comparison_limited"
 					}
@@ -202,6 +214,8 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 var structuralMetricLabels = map[RuleID]string{
 	MaxFileLines: "Code lines in the file", MaxFunctionLines: "Code lines in the function", MaxCyclomaticComplexity: "Cyclomatic complexity",
 	MaxNestingDepth: "Control-flow nesting depth", MaxParameters: "Input parameters", MaxBooleanOperators: "Boolean operators in an expression",
+	MaxCognitiveComplexity: "Cognitive complexity", MaxNestedLoops: "Nested loop depth", MaxLocalVariables: "Local variables",
+	MaxSwitchCases: "Branches in a selection", MaxCallChainLength: "Calls in a chain",
 }
 
 func structuralMetricFinding(id RuleID, rule RuleSettings, position Range, base *int, head int) (Finding, bool) {

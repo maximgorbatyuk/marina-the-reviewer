@@ -376,43 +376,73 @@ func csharpScriptReferenceBlock(source string, node gositter.Node) bool {
 
 type csharpFlow struct {
 	complexity, nesting, booleanOperators int
+	logicalGroups                         int
+	structure                             functionStructure
+}
+
+type csharpFlowContext struct {
+	logical                                      *int
+	nesting, cognitiveDepth, loops, depth, group int
+	elseIf                                       bool
 }
 
 func (m *csharpMetrics) flowMetrics(parameters int, bodies ...gositter.Node) map[RuleID]int {
 	flow := csharpFlow{complexity: 1}
 	for _, body := range bodies {
-		m.measureFlow(body, &flow, nil, 0, 0, false)
+		m.measureFlow(body, &flow, csharpFlowContext{group: -1})
 	}
-	return map[RuleID]int{
+	values := map[RuleID]int{
 		MaxParameters: parameters, MaxCyclomaticComplexity: flow.complexity,
 		MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleanOperators,
 	}
+	flow.structure.addValues(values)
+	return values
 }
 
-func (m *csharpMetrics) measureFlow(node gositter.Node, flow *csharpFlow, logical *int, nesting, depth int, elseIf bool) {
+func (m *csharpMetrics) measureFlow(node gositter.Node, flow *csharpFlow, scope csharpFlowContext) int {
 	if m.reason != "" || m.ctx.Err() != nil {
-		return
+		return 0
 	}
-	if depth > maxCSharpTreeDepth {
+	if scope.depth > maxCSharpTreeDepth {
 		m.reason = "structural_budget_limit"
-		return
+		return 0
 	}
 	kind := node.Kind()
 	var alternative gositter.Node
+	separateLogicalGroups := false
 	switch kind {
 	case "lambda_expression", "anonymous_method_expression", "local_function_statement", "class_declaration", "struct_declaration", "record_declaration":
-		return
+		return 0
 	case "if_statement":
 		flow.complexity++
-		if !elseIf {
-			nesting++
+		if scope.elseIf {
+			flow.structure.cognitive.continuation()
+		} else {
+			scope.nesting++
+			flow.structure.cognitive.control(scope.cognitiveDepth)
+			scope.cognitiveDepth++
 		}
 		alternative = node.ChildByFieldName("alternative")
-	case "for_statement", "foreach_statement", "while_statement", "do_statement", "catch_clause", "conditional_expression":
+		if !alternative.IsNull() && alternative.Kind() != "if_statement" {
+			flow.structure.cognitive.continuation()
+		}
+	case "for_statement", "foreach_statement", "while_statement", "do_statement":
 		flow.complexity++
-		nesting++
+		scope.nesting++
+		flow.structure.cognitive.control(scope.cognitiveDepth)
+		scope.cognitiveDepth++
+		scope.loops++
+		flow.structure.nestedLoops = max(flow.structure.nestedLoops, scope.loops)
+	case "catch_clause", "conditional_expression":
+		flow.complexity++
+		scope.nesting++
+		flow.structure.cognitive.control(scope.cognitiveDepth)
+		scope.cognitiveDepth++
 	case "switch_statement", "switch_expression":
-		nesting++
+		scope.nesting++
+		flow.structure.cognitive.control(scope.cognitiveDepth)
+		scope.cognitiveDepth++
+		flow.structure.switchCases = max(flow.structure.switchCases, csharpSwitchBranches(node))
 	case "switch_section":
 		children := node.Children(nil)
 		for i, child := range children {
@@ -426,27 +456,181 @@ func (m *csharpMetrics) measureFlow(node gositter.Node, flow *csharpFlow, logica
 		}
 	case "when_clause", "catch_filter_clause":
 		flow.complexity++
+		flow.structure.cognitive.control(scope.cognitiveDepth)
 	}
 	if csharpSharesLogicalExpression(kind) {
-		if logical == nil {
-			logical = new(int)
+		if scope.logical == nil {
+			scope.logical = new(int)
+		}
+		if scope.group < 0 {
+			flow.logicalGroups++
+			scope.group = flow.logicalGroups
 		}
 		if kind == "binary_expression" {
-			switch csharpKind(node.ChildByFieldName("operator")) {
+			operator := node.ChildByFieldName("operator")
+			switch csharpKind(operator) {
 			case "&&", "||":
 				flow.complexity++
-				*logical++
-				flow.booleanOperators = max(flow.booleanOperators, *logical)
+				*scope.logical++
+				flow.booleanOperators = max(flow.booleanOperators, *scope.logical)
+				flow.structure.cognitive.logical(scope.group, int(operator.StartByte()), operator.Kind())
+			default:
+				separateLogicalGroups = true
 			}
 		}
 	} else {
-		logical = nil
+		scope.logical = nil
+		scope.group = -1
 	}
-	flow.nesting = max(flow.nesting, nesting)
+	flow.nesting = max(flow.nesting, scope.nesting)
+	flow.structure.localVariables += m.declaredVariables(node, scope.depth)
+	chainSource, alternateSource := csharpChainSources(node)
+	chain := 0
+	scope.depth++
+	if separateLogicalGroups {
+		scope.group = -1
+	}
 	for _, child := range node.Children(nil) {
-		continued := !alternative.IsNull() && child.Equals(alternative) && child.Kind() == "if_statement"
-		m.measureFlow(child, flow, logical, nesting, depth+1, continued)
+		scope.elseIf = !alternative.IsNull() && child.Equals(alternative) && child.Kind() == "if_statement"
+		length := m.measureFlow(child, flow, scope)
+		if (!chainSource.IsNull() && child.Equals(chainSource)) ||
+			(!alternateSource.IsNull() && child.Equals(alternateSource)) ||
+			kind == "switch_expression" && child.Kind() == "switch_expression_arm" {
+			chain = max(chain, length)
+		}
 	}
+	switch kind {
+	case "invocation_expression", "object_creation_expression", "implicit_object_creation_expression", "constructor_initializer":
+		chain++
+		flow.structure.callChain = max(flow.structure.callChain, chain)
+	}
+	return chain
+}
+
+func csharpSwitchBranches(node gositter.Node) int {
+	if node.Kind() == "switch_expression" {
+		count := 0
+		for _, child := range node.NamedChildren(nil) {
+			if child.Kind() == "switch_expression_arm" {
+				count++
+			}
+		}
+		return count
+	}
+	count := 0
+	for _, section := range node.ChildByFieldName("body").NamedChildren(nil) {
+		if section.Kind() != "switch_section" {
+			continue
+		}
+		// A label without statements shares the next section's body.
+		children := section.Children(nil)
+		for i := len(children) - 1; i >= 0; i-- {
+			last := children[i]
+			if last.Kind() == "comment" {
+				continue
+			}
+			if last.Kind() != ":" {
+				count++
+			}
+			break
+		}
+	}
+	return count
+}
+
+func (m *csharpMetrics) declaredVariables(node gositter.Node, depth int) int {
+	switch node.Kind() {
+	case "variable_declarator":
+		if name := node.ChildByFieldName("name"); !name.IsNull() && name.Kind() == "identifier" {
+			return 1
+		}
+		return m.tupleBindings(csharpChild(node, "tuple_pattern"), depth+1)
+	case "foreach_statement":
+		left := node.ChildByFieldName("left")
+		if csharpKind(left) == "identifier" {
+			return 1
+		}
+		return m.tupleBindings(left, depth+1)
+	case "declaration_expression", "declaration_pattern", "recursive_pattern", "list_pattern", "var_pattern":
+		if name := node.ChildByFieldName("name"); csharpKind(name) == "identifier" && m.text(name) != "_" {
+			return 1
+		}
+		return m.tupleBindings(csharpChild(node, "parenthesized_variable_designation"), depth+1)
+	case "catch_declaration":
+		if csharpKind(node.ChildByFieldName("name")) == "identifier" {
+			return 1
+		}
+	}
+	return 0
+}
+
+func (m *csharpMetrics) tupleBindings(pattern gositter.Node, depth int) int {
+	if pattern.IsNull() || m.reason != "" || m.ctx.Err() != nil {
+		return 0
+	}
+	if depth > maxCSharpTreeDepth {
+		m.reason = "structural_budget_limit"
+		return 0
+	}
+	switch csharpKind(pattern) {
+	case "identifier":
+		return 1
+	case "tuple_pattern", "parenthesized_variable_designation":
+		count := 0
+		for _, child := range pattern.NamedChildren(nil) {
+			count += m.tupleBindings(child, depth+1)
+		}
+		return count
+	default:
+		return 0
+	}
+}
+
+func csharpChainSources(node gositter.Node) (receiver, alternate gositter.Node) {
+	switch node.Kind() {
+	case "invocation_expression":
+		receiver = node.ChildByFieldName("function")
+	case "member_access_expression", "element_access_expression":
+		receiver = node.ChildByFieldName("expression")
+	case "conditional_access_expression":
+		receiver = node.ChildByFieldName("condition")
+	case "conditional_expression":
+		receiver = node.ChildByFieldName("consequence")
+		alternate = node.ChildByFieldName("alternative")
+	case "binary_expression":
+		if csharpKind(node.ChildByFieldName("operator")) == "??" {
+			receiver = node.ChildByFieldName("left")
+			alternate = node.ChildByFieldName("right")
+		}
+	case "switch_expression_arm":
+		value := false
+		for _, child := range node.Children(nil) {
+			if value && child.IsNamed() && child.Kind() != "comment" {
+				receiver = child
+				break
+			}
+			value = value || child.Kind() == "=>"
+		}
+	case "cast_expression":
+		receiver = node.ChildByFieldName("value")
+	case "as_expression":
+		receiver = node.ChildByFieldName("left")
+	case "postfix_unary_expression":
+		for _, child := range node.Children(nil) {
+			if child.Kind() == "!" {
+				receiver = node.NamedChild(0)
+				break
+			}
+		}
+	case "parenthesized_expression", "await_expression", "checked_expression":
+		for _, child := range node.NamedChildren(nil) {
+			if child.Kind() != "comment" {
+				receiver = child
+				break
+			}
+		}
+	}
+	return receiver, alternate
 }
 
 func csharpUnguardedCatchAll(children []gositter.Node, delimiter string) bool {

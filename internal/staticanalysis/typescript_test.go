@@ -90,6 +90,43 @@ func TestStaticTypeScriptLoopsAndOptionalPaths(t *testing.T) {
 	assertWebFunction(t, metrics.functions[0], "", "traverse", "", Range{1, 1, 8, 2}, 8, 2, 10, 3, 0)
 }
 
+func TestStaticTypeScriptStructure(t *testing.T) {
+	source := &review.SourceSnapshot{Content: `function nested(a: boolean, b: boolean, c: boolean) {
+  if (a) { if (b) { if (c) return 1; } }
+}
+function flat(a: boolean, b: boolean, c: boolean) {
+  if (!a) return;
+  if (!b) return;
+  if (!c) return;
+}
+function render(this: Box, { value }: Item, rows: Item[]) {
+  var rows;
+  let other = value;
+  for (const { value: local } of rows) {
+    while (other) { other = other.next; }
+  }
+  while (value) { break; }
+  if (other) { const other = 1; }
+  else if (value) { try { use(value); } catch ([first, second]) { use(first); } }
+  else { const work = () => { let hidden; return value ? one() : two(); }; }
+  const shown = <Pane show={value && other ? value : other} />;
+  switch (other) {
+    case 1:
+    default: return shown;
+  }
+  return this.ready?.().map(side().inner()).finish();
+}
+`}
+	metrics, err := parseTypeScriptMetrics(t.Context(), source, ".tsx")
+	if err != nil || !metrics.complete || len(metrics.functions) != 4 {
+		t.Fatalf("unexpected TypeScript structure: %+v, %v", metrics, err)
+	}
+	assertWebStructure(t, metrics.functions[0], 6, 0, 0, 0, 0)
+	assertWebStructure(t, metrics.functions[1], 3, 0, 0, 0, 0)
+	assertWebStructure(t, metrics.functions[2], 12, 2, 7, 1, 3)
+	assertWebStructure(t, metrics.functions[3], 1, 0, 1, 0, 1)
+}
+
 func TestStaticTypeScriptMethodIdentities(t *testing.T) {
 	source := &review.SourceSnapshot{Content: `class Box {
   run(a: 'x  y') { return a; }

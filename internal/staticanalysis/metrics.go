@@ -17,17 +17,33 @@ import (
 
 type goFlow struct {
 	complexity, nesting, booleanOperators int
+	structure                             functionStructure
 }
 
-func measureGoFlow(ctx context.Context, body *ast.BlockStmt) (goFlow, error) {
-	type frame struct {
-		node                         ast.Node
-		depth, expression, operators int
+type goFlowFrame struct {
+	node                         ast.Node
+	depth, expression, operators int
+	cognitiveDepth, loopDepth    int
+	cognitiveGroup               int
+	locals                       *goLocalScope
+	typeSwitchName               string
+}
+
+func measureGoFlow(ctx context.Context, site goMetricSite, packageTypes map[string]bool) (goFlow, error) {
+	locals := &goLocalScope{}
+	locals.includeFields(site.typ.Params)
+	locals.includeFields(site.typ.Results)
+	if declaration, ok := site.node.(*ast.FuncDecl); ok {
+		locals.includeFields(declaration.Recv)
 	}
 	flow := goFlow{complexity: 1}
-	stack := []frame{{expression: -1}}
-	ast.Inspect(body, func(node ast.Node) bool {
+	stack := []goFlowFrame{{expression: -1, locals: locals}}
+	chains := map[ast.Expr]int{}
+	nextLogicalGroup := 0
+	ast.Inspect(site.body, func(node ast.Node) bool {
 		if node == nil {
+			current := stack[len(stack)-1]
+			flow.structure.callChain = max(flow.structure.callChain, goCallChain(current.node, chains, packageTypes, current.locals))
 			stack = stack[:len(stack)-1]
 			return true
 		}
@@ -38,7 +54,10 @@ func measureGoFlow(ctx context.Context, body *ast.BlockStmt) (goFlow, error) {
 			return false
 		}
 		parent := stack[len(stack)-1]
-		current := frame{node: node, depth: parent.depth, expression: -1}
+		current := goFlowFrame{node: node, depth: parent.depth, expression: -1,
+			cognitiveDepth: parent.cognitiveDepth, loopDepth: parent.loopDepth,
+			cognitiveGroup: parent.cognitiveGroup,
+			locals:         parent.locals, typeSwitchName: parent.typeSwitchName}
 		if _, expression := node.(ast.Expr); expression {
 			current.expression = parent.expression
 			switch container := parent.node.(type) {
@@ -57,28 +76,13 @@ func measureGoFlow(ctx context.Context, body *ast.BlockStmt) (goFlow, error) {
 			if current.expression < 0 {
 				current.expression = len(stack)
 			}
-		}
-		switch value := node.(type) {
-		case *ast.IfStmt:
-			flow.complexity++
-			enclosing, elseIf := parent.node.(*ast.IfStmt)
-			if !elseIf || enclosing.Else != node {
-				current.depth++
-			}
-		case *ast.ForStmt, *ast.RangeStmt:
-			flow.complexity++
-			current.depth++
-		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
-			current.depth++
-		case *ast.CaseClause:
-			if value.List != nil {
-				flow.complexity++
-			}
-		case *ast.CommClause:
-			if value.Comm != nil {
-				flow.complexity++
+			if current.expression == len(stack) || goCognitiveOperandBoundary(parent.node) {
+				nextLogicalGroup++
+				current.cognitiveGroup = nextLogicalGroup
 			}
 		}
+		flow.enterGoControl(parent.node, &current)
+		flow.structure.localVariables += current.enterGoLocals(parent.node)
 		flow.nesting = max(flow.nesting, current.depth)
 		stack = append(stack, current)
 		if binary, ok := node.(*ast.BinaryExpr); ok && (binary.Op == token.LAND || binary.Op == token.LOR) {
@@ -86,10 +90,67 @@ func measureGoFlow(ctx context.Context, body *ast.BlockStmt) (goFlow, error) {
 			root := &stack[current.expression]
 			root.operators++
 			flow.booleanOperators = max(flow.booleanOperators, root.operators)
+			flow.structure.cognitive.logical(current.cognitiveGroup, int(binary.OpPos), binary.Op.String())
 		}
 		return true
 	})
 	return flow, ctx.Err()
+}
+
+func goCognitiveOperandBoundary(parent ast.Node) bool {
+	switch operator := parent.(type) {
+	case *ast.BinaryExpr:
+		return operator.Op != token.LAND && operator.Op != token.LOR
+	case *ast.UnaryExpr:
+		return true
+	default:
+		return false
+	}
+}
+
+func (flow *goFlow) enterGoControl(parent ast.Node, frame *goFlowFrame) {
+	var branches *ast.BlockStmt
+	switch node := frame.node.(type) {
+	case *ast.IfStmt:
+		flow.complexity++
+		if enclosing, ok := parent.(*ast.IfStmt); ok && enclosing.Else == node {
+			flow.structure.cognitive.continuation()
+		} else {
+			flow.structure.cognitive.control(frame.cognitiveDepth)
+			frame.cognitiveDepth++
+			frame.depth++
+		}
+		if _, elseIf := node.Else.(*ast.IfStmt); node.Else != nil && !elseIf {
+			flow.structure.cognitive.continuation()
+		}
+	case *ast.ForStmt, *ast.RangeStmt:
+		flow.complexity++
+		flow.structure.cognitive.control(frame.cognitiveDepth)
+		frame.cognitiveDepth++
+		frame.depth++
+		frame.loopDepth++
+		flow.structure.nestedLoops = max(flow.structure.nestedLoops, frame.loopDepth)
+	case *ast.SwitchStmt:
+		branches = node.Body
+	case *ast.TypeSwitchStmt:
+		branches = node.Body
+	case *ast.SelectStmt:
+		branches = node.Body
+	case *ast.CaseClause:
+		if node.List != nil {
+			flow.complexity++
+		}
+	case *ast.CommClause:
+		if node.Comm != nil {
+			flow.complexity++
+		}
+	}
+	if branches != nil {
+		flow.structure.cognitive.control(frame.cognitiveDepth)
+		frame.cognitiveDepth++
+		frame.depth++
+		flow.structure.switchCases = max(flow.structure.switchCases, goSwitchCases(branches))
+	}
 }
 
 func goParameterCount(fields *ast.FieldList) int {

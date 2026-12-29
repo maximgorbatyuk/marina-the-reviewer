@@ -186,6 +186,22 @@ func continued(a,b,c,d,e bool) { _ = ((a&&b)||c)&&(d||e) }
 	}
 }
 
+func TestStaticGoLiteralConversionScope(t *testing.T) {
+	result := mustGoMetrics(t, `package demo
+type Hook func() Hook
+var converted = func(f Hook) { Hook(f)()() }
+var shadowed = func(Hook func() Hook) { Hook()() }
+func outer(Hook func() Hook) { _ = func() { Hook()() } }
+`)
+	want := []int{2, 2, 0, 2}
+	if len(result.functions) != len(want) {
+		t.Fatalf("functions = %d, want %d", len(result.functions), len(want))
+	}
+	for i, calls := range want {
+		assertGoMetric(t, result.functions[i], MaxCallChainLength, calls)
+	}
+}
+
 func TestStaticGoIndexExpressionBoundaries(t *testing.T) {
 	result := mustGoMetrics(t, `package demo
 type fourMaps map[bool]map[bool]map[bool]map[bool]bool

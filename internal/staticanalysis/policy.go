@@ -24,6 +24,11 @@ const (
 	MaxNestingDepth          RuleID = "MAX_NESTING_DEPTH"
 	MaxParameters            RuleID = "MAX_PARAMETERS"
 	MaxBooleanOperators      RuleID = "MAX_BOOLEAN_OPERATORS"
+	MaxCognitiveComplexity   RuleID = "MAX_COGNITIVE_COMPLEXITY"
+	MaxNestedLoops           RuleID = "MAX_NESTED_LOOPS"
+	MaxLocalVariables        RuleID = "MAX_LOCAL_VARIABLES"
+	MaxSwitchCases           RuleID = "MAX_SWITCH_CASES"
+	MaxCallChainLength       RuleID = "MAX_CALL_CHAIN_LENGTH"
 )
 
 // Severity describes the configured importance of a finding.
@@ -170,6 +175,56 @@ var ruleDefinitions = [...]ruleDefinition{
 		maximum:     maximumRuleThreshold,
 		defaultValue: RuleSettings{
 			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxBooleanOperators,
+		},
+	},
+	{
+		id:          MaxCognitiveComplexity,
+		group:       structuralRule,
+		description: "Maximum cognitive complexity of a function.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxCognitiveComplexity,
+		},
+	},
+	{
+		id:          MaxNestedLoops,
+		group:       structuralRule,
+		description: "Maximum depth of nested loops, including the outer loop.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxNestedLoops,
+		},
+	},
+	{
+		id:          MaxLocalVariables,
+		group:       structuralRule,
+		description: "Maximum local variables declared in a function.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxLocalVariables,
+		},
+	},
+	{
+		id:          MaxSwitchCases,
+		group:       structuralRule,
+		description: "Maximum distinct branches in a switch or equivalent selection.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxSwitchCases,
+		},
+	},
+	{
+		id:          MaxCallChainLength,
+		group:       structuralRule,
+		description: "Maximum linked calls in a single chain.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxCallChainLength,
 		},
 	},
 }

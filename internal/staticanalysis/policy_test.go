@@ -67,7 +67,7 @@ enabled.max_line_length = true
 	}
 }
 
-func TestStaticGoMetricPolicy(t *testing.T) {
+func TestStaticStructuralMetricPolicy(t *testing.T) {
 	tests := []struct {
 		id        RuleID
 		threshold int
@@ -78,6 +78,11 @@ func TestStaticGoMetricPolicy(t *testing.T) {
 		{"MAX_NESTING_DEPTH", 3},
 		{"MAX_PARAMETERS", 5},
 		{"MAX_BOOLEAN_OPERATORS", 3},
+		{"MAX_COGNITIVE_COMPLEXITY", 15},
+		{"MAX_NESTED_LOOPS", 2},
+		{"MAX_LOCAL_VARIABLES", 10},
+		{"MAX_SWITCH_CASES", 10},
+		{"MAX_CALL_CHAIN_LENGTH", 4},
 	}
 	var wantMetrics []RuleID
 	for _, test := range tests {

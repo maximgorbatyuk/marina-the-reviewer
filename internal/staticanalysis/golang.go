@@ -18,6 +18,7 @@ type goMetricSite struct {
 	node            ast.Node
 	typ             *ast.FuncType
 	body            *ast.BlockStmt
+	packageScope    bool
 	signatureFields [3][]goSignatureField
 }
 
@@ -49,8 +50,14 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 		return sourceMetrics{}, err
 	}
 	result := sourceMetrics{packageName: file.Name.Name, codeLines: len(lines), complete: true}
+	packageTypes := goFileTypes(file)
 	for _, site := range sites {
-		flow, err := measureGoFlow(ctx, site.body)
+		var visibleTypes map[string]bool
+		if site.packageScope {
+			// A nested literal can capture a binding that shadows a package type.
+			visibleTypes = packageTypes
+		}
+		flow, err := measureGoFlow(ctx, site, visibleTypes)
 		if err != nil {
 			return sourceMetrics{}, err
 		}
@@ -61,6 +68,7 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 			MaxFunctionLines: high - low, MaxParameters: goParameterCount(site.typ.Params),
 			MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleanOperators,
 		}
+		flow.structure.addValues(site.values)
 		result.functions = append(result.functions, site.functionMetrics)
 	}
 	return result, ctx.Err()
@@ -90,7 +98,10 @@ func goMetricSites(ctx context.Context, file *ast.File) ([]goMetricSite, error) 
 				return false
 			}
 			owner := goMetricReceiver(n.Recv)
-			sites = append(sites, goMetricSite{functionMetrics: functionMetrics{owner: owner, name: n.Name.Name}, node: n, typ: n.Type, body: n.Body})
+			sites = append(sites, goMetricSite{
+				functionMetrics: functionMetrics{owner: owner, name: n.Name.Name},
+				node:            n, typ: n.Type, body: n.Body, packageScope: true,
+			})
 			scope = goMetricScope{name: n.Name.Name, insideFunction: true}
 			if owner != "" {
 				scope.name = owner + "." + scope.name
@@ -100,7 +111,10 @@ func goMetricSites(ctx context.Context, file *ast.File) ([]goMetricSite, error) 
 			if scope.literalDepth > 0 {
 				parent += "/literal" + strconv.Itoa(scope.literalDepth)
 			}
-			sites = append(sites, goMetricSite{functionMetrics: functionMetrics{name: "func literal", parent: parent, closure: true}, node: n, typ: n.Type, body: n.Body})
+			sites = append(sites, goMetricSite{
+				functionMetrics: functionMetrics{name: "func literal", parent: parent, closure: true},
+				node:            n, typ: n.Type, body: n.Body, packageScope: !scope.insideFunction,
+			})
 			scope.insideFunction = true
 			scope.literalDepth++
 		case *ast.ValueSpec:

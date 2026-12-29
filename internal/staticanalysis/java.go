@@ -109,11 +109,15 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 				if ok {
 					count, signature = javaParameterSignature(ctx, parameters, input.data)
 				}
-				complexity, nesting, booleans := measureJavaFlow(ctx, body)
+				flow := measureJavaFlow(ctx, body, input.data)
+				values := map[RuleID]int{
+					MaxParameters: count, MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleans,
+				}
+				flow.structure.addValues(values)
 				sites = append(sites, treeMetricSite{
 					functionMetrics: functionMetrics{
 						owner: scope.owner, name: name, signature: signature, parent: scope.enclosing, closure: kind == "lambda_expression",
-						values: map[RuleID]int{MaxParameters: count, MaxCyclomaticComplexity: complexity, MaxNestingDepth: nesting, MaxBooleanOperators: booleans},
+						values: values,
 					},
 					start: input.originalOffset(node.StartByte()), end: input.originalOffset(node.EndByte()),
 					bodyStart: input.originalOffset(body.StartByte()), bodyEnd: input.originalOffset(body.EndByte()),
@@ -209,70 +213,135 @@ func javaSignatureIgnored(kind string) bool {
 	return javaComment(kind) || kind == "annotation" || kind == "marker_annotation"
 }
 
-func measureJavaFlow(ctx context.Context, body transit.Node) (complexity, depth, booleans int) {
-	complexity = 1
-	var visit func(transit.Node, int, *int, bool)
-	visit = func(node transit.Node, nesting int, expression *int, continuation bool) {
+type javaFlow struct {
+	complexity, nesting, booleans int
+	structure                     functionStructure
+}
+
+type javaFlowScope struct {
+	nesting, cognitive, loops, logicalGroup   int
+	sharedNesting, elseIf                     bool
+	switchResult                              *int
+	switchStatement, switchValue, arrowResult bool
+}
+
+func measureJavaFlow(ctx context.Context, body transit.Node, source []byte) javaFlow {
+	flow := javaFlow{complexity: 1}
+	var visit func(transit.Node, javaFlowScope, *int) int
+	visit = func(node transit.Node, scope javaFlowScope, expression *int) int {
 		if ctx.Err() != nil {
-			return
+			return 0
 		}
 		kind := node.Kind()
 		if kind == "lambda_expression" || kind == "class_body" || kind == "enum_body" || kind == "interface_body" || kind == "annotation_type_body" {
-			return
+			return 0
 		}
-		var count int
+		var operators int
 		if javaExpression(kind) {
 			if expression == nil {
-				expression = &count
+				expression = &operators
 			}
 		} else {
 			expression = nil
 		}
+		logicalOperator, isLogical := javaLogicalOperator(node)
+		if isLogical && scope.logicalGroup < 0 {
+			scope.logicalGroup = node.StartByte()
+		} else if !isLogical && kind != "parenthesized_expression" {
+			scope.logicalGroup = -1
+		}
 		switch kind {
-		case "if_statement", "for_statement", "enhanced_for_statement", "while_statement", "do_statement", "ternary_expression", "catch_clause":
-			complexity++
-			if !continuation {
-				nesting++
+		case "for_statement", "enhanced_for_statement", "while_statement", "do_statement":
+			scope.loops++
+			flow.structure.nestedLoops = max(flow.structure.nestedLoops, scope.loops)
+			fallthrough
+		case "if_statement", "ternary_expression", "catch_clause":
+			flow.complexity++
+			if !scope.sharedNesting {
+				scope.nesting++
 			}
-		case "switch_expression", "try_statement", "try_with_resources_statement", "synchronized_statement":
-			nesting++
+			if scope.elseIf {
+				flow.structure.cognitive.continuation()
+			} else {
+				flow.structure.cognitive.control(scope.cognitive)
+				scope.cognitive++
+			}
+		case "switch_expression":
+			scope.switchValue = !scope.switchStatement
+			if scope.switchValue {
+				scope.switchResult = new(int)
+			}
+			flow.structure.cognitive.control(scope.cognitive)
+			scope.cognitive++
+			fallthrough
+		case "try_statement", "try_with_resources_statement", "synchronized_statement":
+			scope.nesting++
+		case "switch_block":
+			flow.structure.switchCases = max(flow.structure.switchCases, javaSwitchBranches(ctx, node))
 		case "switch_label":
 			if first, ok := node.Child(0); ok && first.Kind() == "case" {
-				complexity++
+				flow.complexity++
 			}
 		case "guard":
-			complexity++
+			flow.complexity++
+			flow.structure.cognitive.control(scope.cognitive)
 		case "binary_expression":
-			if operator, ok := node.ChildByFieldName("operator"); ok && (operator.Kind() == "&&" || operator.Kind() == "||") {
-				complexity++
+			if isLogical {
+				flow.complexity++
 				*expression++
-				booleans = max(booleans, *expression)
+				flow.booleans = max(flow.booleans, *expression)
+				flow.structure.cognitive.logical(scope.logicalGroup, logicalOperator.StartByte(), logicalOperator.Kind())
 			}
 		}
-		depth = max(depth, nesting)
+		flow.nesting = max(flow.nesting, scope.nesting)
+		flow.structure.localVariables += javaLocalBindings(ctx, node, source)
 		var alternative, index transit.Node
 		var hasAlternative, hasIndex bool
 		switch kind {
 		case "if_statement":
 			alternative, hasAlternative = node.ChildByFieldName("alternative")
+			if hasAlternative && alternative.Kind() != "if_statement" {
+				flow.structure.cognitive.continuation()
+			}
 		case "array_access":
 			index, hasIndex = node.ChildByFieldName("index")
 		}
+		receiver, alternateReceiver := javaChainReceivers(node)
+		chain := 0
 		for child := range node.NamedChildren() {
 			if ctx.Err() != nil {
-				return
+				return 0
 			}
 			childExpression := expression
 			if kind == "ternary_expression" || kind == "switch_expression" || hasIndex && child.Equal(index) {
 				childExpression = nil
 			}
-			sharedDepth := kind == "if_statement" && hasAlternative && child.Equal(alternative) ||
+			childScope := scope
+			inAlternative := hasAlternative && child.Equal(alternative)
+			childScope.sharedNesting = inAlternative ||
 				(kind == "try_statement" || kind == "try_with_resources_statement") && child.Kind() == "catch_clause"
-			visit(child, nesting, childExpression, sharedDepth)
+			childScope.elseIf = inAlternative && child.Kind() == "if_statement"
+			childScope.switchStatement = child.Kind() == "switch_expression" && javaSwitchStatement(node, child)
+			childScope.arrowResult = scope.switchValue && kind == "switch_rule" && child.Kind() == "expression_statement"
+			childChain := visit(child, childScope, childExpression)
+			if child.Equal(receiver) || child.Equal(alternateReceiver) {
+				chain = max(chain, childChain)
+			}
+			if scope.switchResult != nil && (kind == "yield_statement" || scope.arrowResult) {
+				*scope.switchResult = max(*scope.switchResult, childChain)
+			}
 		}
+		if kind == "switch_expression" && scope.switchValue {
+			return *scope.switchResult
+		}
+		if javaCall(kind) {
+			chain++
+			flow.structure.callChain = max(flow.structure.callChain, chain)
+		}
+		return chain
 	}
-	visit(body, 0, nil, false)
-	return complexity, depth, booleans
+	visit(body, javaFlowScope{logicalGroup: -1}, nil)
+	return flow
 }
 
 func javaExpression(kind string) bool {

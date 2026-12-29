@@ -54,6 +54,7 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 
 type rustMetricScope struct {
 	owner, function string
+	values          *rustValueScope
 }
 
 type rustMetricSites struct {
@@ -81,6 +82,8 @@ func collectRustSites(ctx context.Context, source string, node, parent transit.N
 		return
 	}
 	switch kind {
+	case "source_file", "block":
+		scope.values = rustBlockValueScope(ctx, source, node, scope.values)
 	case "attribute_item", "inner_attribute_item":
 		for attribute := range node.NamedChildren() {
 			if rustDocAttribute(source, attribute) {
@@ -91,6 +94,11 @@ func collectRustSites(ctx context.Context, source string, node, parent transit.N
 	case "mod_item", "trait_item":
 		if name, ok := node.ChildByFieldName("name"); ok {
 			scope.owner = rustQualifiedName(scope.owner, rustNodeText(source, name))
+		}
+		if kind == "mod_item" {
+			if body, ok := node.ChildByFieldName("body"); ok {
+				scope.values = rustBlockValueScope(ctx, source, body, nil)
+			}
 		}
 	case "impl_item":
 		if typ, ok := node.ChildByFieldName("type"); ok {
@@ -176,14 +184,21 @@ func rustFunctionSite(ctx context.Context, source string, node, parent transit.N
 		}
 	}
 	count, signature := rustSignature(ctx, source, node)
-	flow := measureRustFlow(ctx, body)
+	flow := measureRustFlow(ctx, source, body, scope.values)
+	values := map[RuleID]int{
+		MaxParameters: count, MaxCyclomaticComplexity: flow.complexity,
+		MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleans,
+	}
+	flow.structure.addValues(values)
+	var ruleReasons map[RuleID]string
+	if flow.unresolvedBindings {
+		delete(values, MaxLocalVariables)
+		ruleReasons = map[RuleID]string{MaxLocalVariables: "rust_pattern_bindings_unresolved"}
+	}
 	return treeMetricSite{
 		functionMetrics: functionMetrics{
 			owner: scope.owner, name: name, signature: signature, parent: scope.function, closure: kind != "function_item",
-			values: map[RuleID]int{
-				MaxParameters: count, MaxCyclomaticComplexity: flow.complexity,
-				MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleans,
-			},
+			values: values, ruleReasons: ruleReasons,
 		},
 		start: node.StartByte(), end: node.EndByte(), bodyStart: body.StartByte(), bodyEnd: body.EndByte(),
 	}, true
@@ -269,91 +284,203 @@ func rustWordRune(r rune) bool {
 
 type rustFlow struct {
 	complexity, nesting, booleans int
+	structure                     functionStructure
+	unresolvedBindings            bool
 }
 
-func measureRustFlow(ctx context.Context, body transit.Node) rustFlow {
+type rustFlowScope struct {
+	nesting, cognitiveDepth, loopDepth, logicalGroup int
+	booleanOperators                                 *int
+	values                                           *rustValueScope
+}
+
+func measureRustFlow(ctx context.Context, source string, body transit.Node, values *rustValueScope) rustFlow {
 	flow := rustFlow{complexity: 1}
-	var visit func(node transit.Node, parentKind string, depth int, expression *int)
-	visit = func(node transit.Node, parentKind string, depth int, expression *int) {
+	nextGroup := 0
+	var nearestLoop *rustBreakResult
+	labels := map[string]*rustBreakResult{}
+	var visit func(node transit.Node, parentKind string, scope rustFlowScope) int
+	visit = func(node transit.Node, parentKind string, scope rustFlowScope) int {
 		if ctx.Err() != nil {
-			return
+			return 0
 		}
 		kind := node.Kind()
 		if rustCallable(kind) || rustMacro(kind) || rustComment(kind) {
-			return
+			return 0
 		}
 		var localOperators int
 		if strings.HasSuffix(kind, "_expression") || kind == "let_chain" {
-			if expression == nil {
-				expression = &localOperators
+			if scope.booleanOperators == nil {
+				scope.booleanOperators = &localOperators
+			}
+			if scope.logicalGroup == 0 {
+				nextGroup++
+				scope.logicalGroup = nextGroup
 			}
 		} else {
-			expression = nil
+			scope.booleanOperators, scope.logicalGroup = nil, 0
 		}
 		switch kind {
 		case "if_expression":
 			flow.complexity++
-			if parentKind != "else_clause" {
-				depth++
+			if parentKind == "else_clause" {
+				flow.structure.cognitive.continuation()
+			} else {
+				scope.enterControl(&flow)
 			}
-			expression = nil
+			scope.booleanOperators, scope.logicalGroup = nil, 0
+		case "else_clause":
+			if rustFirstNamed(node).Kind() == "block" {
+				flow.structure.cognitive.continuation()
+			}
 		case "loop_expression", "while_expression", "for_expression":
 			flow.complexity++
-			depth++
-			expression = nil
+			scope.enterControl(&flow)
+			scope.loopDepth++
+			flow.structure.nestedLoops = max(flow.structure.nestedLoops, scope.loopDepth)
+			scope.booleanOperators, scope.logicalGroup = nil, 0
 		case "match_expression":
-			depth++
-			expression = nil
+			scope.enterControl(&flow)
+			flow.structure.switchCases = max(flow.structure.switchCases, rustMatchArms(ctx, node))
+			scope.booleanOperators, scope.logicalGroup = nil, 0
 		case "match_pattern":
 			flow.complexity += rustMatchDecisions(node)
+			if _, guarded := node.ChildByFieldName("condition"); guarded {
+				flow.structure.cognitive.control(scope.cognitiveDepth)
+			}
 		case "try_expression":
 			flow.complexity++
 		case "binary_expression":
 			if operator, ok := node.ChildByFieldName("operator"); ok && rustBooleanOperator(operator.Kind()) {
-				(*expression)++
-				flow.complexity++
+				flow.logicalOperator(scope, operator)
+			} else {
+				scope.logicalGroup = 0
 			}
 		case "let_chain":
 			for child := range node.Children() {
 				if rustBooleanOperator(child.Kind()) {
-					(*expression)++
-					flow.complexity++
+					flow.logicalOperator(scope, child)
 				}
 			}
 		case "array_expression", "tuple_expression":
-			expression = nil
+			scope.booleanOperators, scope.logicalGroup = nil, 0
+		case "block":
+			scope.values = rustBlockValueScope(ctx, source, node, scope.values)
+		case "unary_expression":
+			scope.logicalGroup = 0
 		case "const_item", "static_item", "const_block", "mod_item", "impl_item", "trait_item":
-			return
+			return 0
 		}
-		if expression != nil {
-			flow.booleans = max(flow.booleans, *expression)
+		if scope.booleanOperators != nil {
+			flow.booleans = max(flow.booleans, *scope.booleanOperators)
 		}
-		flow.nesting = max(flow.nesting, depth)
+		flow.nesting = max(flow.nesting, scope.nesting)
 		var alternative transit.Node
 		if kind == "let_declaration" {
 			if alt, ok := node.ChildByFieldName("alternative"); ok {
 				alternative = alt
 				flow.complexity++
+				flow.structure.cognitive.control(scope.cognitiveDepth)
 			}
 		}
+		bindings := rustLocalBindings(ctx, source, node, scope.values)
+		flow.structure.localVariables += bindings.count
+		flow.unresolvedBindings = flow.unresolvedBindings || bindings.unresolved
+		var iterable transit.Node
+		if kind == "for_expression" {
+			if value, ok := node.ChildByFieldName("value"); ok {
+				// Rust resolves breaks in the iterator expression before the loop comes into scope.
+				iterable = value
+				visit(iterable, kind, scope)
+			}
+		}
+		previousLoop := nearestLoop
+		isLoop := kind == "loop_expression" || kind == "for_expression" || kind == "while_expression"
+		label := ""
+		if isLoop || kind == "block" {
+			label = rustBlockLabel(source, node)
+		}
+		previousLabel := labels[label]
+		var target *rustBreakResult
+		if isLoop || label != "" {
+			target = &rustBreakResult{value: kind == "loop_expression" || kind == "block"}
+			if isLoop {
+				nearestLoop = target
+			}
+			if label != "" {
+				labels[label] = target
+			}
+		}
+		receiver := rustChainReceiver(node)
+		var alternateReceiver transit.Node
+		if kind == "if_expression" {
+			alternateReceiver, _ = node.ChildByFieldName("alternative")
+		}
+		chain := 0
 		index := false
 		for child := range node.NamedChildren() {
-			if rustComment(child.Kind()) {
+			if child.Equal(iterable) || rustComment(child.Kind()) {
 				continue
 			}
-			innerDepth, innerExpression := depth, expression
+			inner := scope
 			if child.Equal(alternative) {
-				innerDepth++
+				inner.nesting++
+				inner.cognitiveDepth++
 			}
 			if kind == "index_expression" && index {
-				innerExpression = nil
+				inner.booleanOperators, inner.logicalGroup = nil, 0
 			}
 			index = true
-			visit(child, kind, innerDepth, innerExpression)
+			length := visit(child, kind, inner)
+			if kind == "block" {
+				chain = length
+			} else if kind == "match_block" && child.Kind() == "match_arm" || child.Equal(receiver) || child.Equal(alternateReceiver) {
+				chain = max(chain, length)
+			}
 		}
+		if kind == "break_expression" {
+			selected := nearestLoop
+			if name := rustBlockLabel(source, node); name != "" {
+				selected = labels[name]
+			}
+			if selected != nil && selected.value {
+				selected.chain = max(selected.chain, chain)
+			}
+			return 0
+		}
+		if isLoop {
+			nearestLoop = previousLoop
+		}
+		if label != "" {
+			if previousLabel == nil {
+				delete(labels, label)
+			} else {
+				labels[label] = previousLabel
+			}
+		}
+		if kind == "call_expression" {
+			chain++
+			flow.structure.callChain = max(flow.structure.callChain, chain)
+		}
+		if target != nil {
+			chain = max(chain, target.chain)
+		}
+		return chain
 	}
-	visit(body, "", 0, nil)
+	visit(body, "", rustFlowScope{values: values})
 	return flow
+}
+
+func (s *rustFlowScope) enterControl(flow *rustFlow) {
+	flow.structure.cognitive.control(s.cognitiveDepth)
+	s.cognitiveDepth++
+	s.nesting++
+}
+
+func (flow *rustFlow) logicalOperator(scope rustFlowScope, operator transit.Node) {
+	(*scope.booleanOperators)++
+	flow.complexity++
+	flow.structure.cognitive.logical(scope.logicalGroup, operator.StartByte(), operator.Kind())
 }
 
 func rustBooleanOperator(kind string) bool {

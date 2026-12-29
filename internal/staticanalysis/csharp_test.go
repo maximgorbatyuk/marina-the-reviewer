@@ -250,12 +250,17 @@ func TestStaticCSharpPrimaryConstructorCoverage(t *testing.T) {
 		}
 		return result
 	}
+	bodyRules := []RuleID{MaxFunctionLines, MaxCyclomaticComplexity, MaxNestingDepth, MaxBooleanOperators,
+		MaxCognitiveComplexity, MaxNestedLoops, MaxLocalVariables, MaxSwitchCases, MaxCallChainLength}
 	assertLimits := func(result Result) {
 		t.Helper()
 		if result.Status != Partial {
 			t.Fatalf("primary constructor should limit body coverage: %+v", result)
 		}
-		wantLimited := map[RuleID]bool{MaxFunctionLines: true, MaxCyclomaticComplexity: true, MaxNestingDepth: true, MaxBooleanOperators: true}
+		wantLimited := make(map[RuleID]bool, len(bodyRules))
+		for _, id := range bodyRules {
+			wantLimited[id] = true
+		}
 		for _, rule := range result.Coverage[0].Rules {
 			if wantLimited[rule.RuleID] && rule.Reason != "csharp_primary_constructor_body_unavailable" || !wantLimited[rule.RuleID] && rule.Reason != "" {
 				t.Errorf("unexpected coverage: %+v", rule)
@@ -274,7 +279,7 @@ func TestStaticCSharpPrimaryConstructorCoverage(t *testing.T) {
 	if len(result.Findings) != 0 {
 		t.Fatalf("synthetic Base body caused a finding: %+v", result.Findings)
 	}
-	for _, id := range []RuleID{MaxFunctionLines, MaxCyclomaticComplexity, MaxNestingDepth, MaxBooleanOperators} {
+	for _, id := range bodyRules {
 		setting := policy.Rules[CSharp][id]
 		setting.Enabled = false
 		policy.Rules[CSharp][id] = setting
