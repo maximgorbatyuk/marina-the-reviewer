@@ -60,7 +60,14 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 	if err := assignGoRanges(ctx, source.Content, physical, sites, tokens); err != nil {
 		return sourceMetrics{}, err
 	}
-	result := sourceMetrics{packageName: file.Name.Name, codeLines: len(lines), complete: true}
+	result := sourceMetrics{packageName: file.Name.Name, codeLines: len(lines), complete: true, duplicateContent: source.Content}
+	if len(tokens) <= maxDuplicateTokensPerFile {
+		result.duplicateTokens = tokens
+		result.duplicateBoundaries = goDuplicateBoundaries(ctx, file, physical, tokens)
+	} else {
+		result.duplicateTokenLimited = true
+	}
+	result.duplicateLiterals, result.duplicateLiteralReason = goDuplicateLiterals(ctx, file, physical, source.Content)
 	result.goNames = goPackageNames(ctx, file)
 	result.goErrorResults = typeProof.errorResults(ctx, file)
 	result.goConstrained = goConstrainedSource(source.Path, source.Content[:physical.Offset(file.Package)])
@@ -101,6 +108,8 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 			MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleanOperators,
 		}
 		flow.structure.addValues(site.values)
+		site.duplicateBody = branchSpan{physical.Offset(site.body.Pos()), physical.Offset(site.body.End())}
+		site.duplicateShape = site.fingerprint
 		site.goBooleanParams = goBooleanParameters(site.typ, site.node)
 		result.functions = append(result.functions, site.functionMetrics)
 	}

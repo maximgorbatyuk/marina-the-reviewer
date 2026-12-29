@@ -14,6 +14,7 @@ type treeMetricSite struct {
 	start, end, bodyStart, bodyEnd int
 	branches                       branchEvidence
 	semantic                       semanticEvidence
+	duplicateShape                 string
 }
 
 type metricToken struct {
@@ -71,6 +72,8 @@ func finishTreeMetrics(ctx context.Context, source, scope string, sites []treeMe
 			bodies.pending = append(bodies.pending, metricHashSpan{site.bodyStart, site.bodyEnd, &site.fingerprint})
 			branches.assign(site.branches, &site.functionMetrics, &points)
 			addSemanticSite(len(source), &site.semantic, &site.functionMetrics, &points)
+			site.duplicateBody = branchSpan{site.bodyStart, site.bodyEnd}
+			site.functionMetrics.duplicateShape = site.duplicateShape
 		}
 	}
 	if err := assignMetricPositions(ctx, source, points); err != nil {
@@ -107,7 +110,12 @@ func finishTreeMetrics(ctx context.Context, source, scope string, sites []treeMe
 	if len(bodies.pending) != 0 {
 		return sourceMetrics{reason: "invalid_syntax_range"}, ctx.Err()
 	}
-	result := sourceMetrics{packageName: scope, codeLines: len(lines), complete: true}
+	result := sourceMetrics{packageName: scope, codeLines: len(lines), complete: true, duplicateContent: source}
+	if len(tokens) <= maxDuplicateTokensPerFile {
+		result.duplicateTokens = tokens
+	} else {
+		result.duplicateTokenLimited = true
+	}
 	for _, site := range sites {
 		if err := ctx.Err(); err != nil {
 			return sourceMetrics{}, err

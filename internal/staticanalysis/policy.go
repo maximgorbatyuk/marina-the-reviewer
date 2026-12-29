@@ -47,6 +47,9 @@ const (
 	UnusedImport               RuleID = "UNUSED_IMPORT"
 	RedundantBooleanComparison RuleID = "REDUNDANT_BOOLEAN_COMPARISON"
 	UnnecessaryElse            RuleID = "UNNECESSARY_ELSE"
+	DuplicateCodeBlocks        RuleID = "DUPLICATE_CODE_BLOCKS"
+	DuplicateMethods           RuleID = "DUPLICATE_METHODS"
+	DuplicateStringLiterals    RuleID = "DUPLICATE_STRING_LITERALS"
 )
 
 // Severity describes the configured importance of a finding.
@@ -89,6 +92,7 @@ const (
 	branchRule
 	typeRule
 	semanticRule
+	duplicateRule
 )
 
 type ruleDefinition struct {
@@ -266,6 +270,13 @@ var ruleDefinitions = [...]ruleDefinition{
 	{UnusedImport, semanticRule, "Unused explicit import bindings.", "", 0, 0, defaultSemanticRule(defaultSemanticStyleSeverity)},
 	{RedundantBooleanComparison, semanticRule, "Boolean comparisons with an equivalent simpler expression.", "", 0, 0, defaultSemanticRule(defaultSemanticStyleSeverity)},
 	{UnnecessaryElse, semanticRule, "Else branches after a definite function exit with preserved scope.", "", 0, 0, defaultSemanticRule(defaultSemanticStyleSeverity)},
+	{DuplicateCodeBlocks, duplicateRule, "Minimum significant lines in matching code blocks.", LowerBound, 1, maximumRuleThreshold, defaultDuplicateRule(defaultDuplicateCodeBlockLines)},
+	{DuplicateMethods, duplicateRule, "Repeated implementations of nonempty methods or functions.", "", 0, 0, defaultDuplicateRule(0)},
+	{DuplicateStringLiterals, duplicateRule, "Minimum occurrences of the same nonempty string in one language.", LowerBound, 2, maximumRuleThreshold, defaultDuplicateRule(defaultDuplicateStringOccurrences)},
+}
+
+func defaultDuplicateRule(threshold int) RuleSettings {
+	return RuleSettings{Enabled: defaultDuplicateEnabled, Severity: defaultDuplicateSeverity, Threshold: threshold}
 }
 
 func defaultSemanticRule(severity Severity) RuleSettings {
@@ -311,6 +322,8 @@ func branchRuleIDs() []RuleID { return ruleIDsInGroup(branchRule) }
 func typeRuleIDs() []RuleID { return ruleIDsInGroup(typeRule) }
 
 func semanticRuleIDs() []RuleID { return ruleIDsInGroup(semanticRule) }
+
+func duplicateRuleIDs() []RuleID { return ruleIDsInGroup(duplicateRule) }
 
 func ruleIDsInGroup(group ruleGroup) []RuleID {
 	var ids []RuleID

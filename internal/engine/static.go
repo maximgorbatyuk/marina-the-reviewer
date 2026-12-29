@@ -257,8 +257,8 @@ func validateStaticReport(ctx context.Context, report staticanalysis.Result) err
 		}
 		analyzers[name] = true
 	}
-	if analyzers["type-index"] != (report.Context != nil) {
-		return errors.New("saved static type analyzer does not match its context record")
+	if (analyzers["type-index"] || analyzers["pinned-source-context"]) != (report.Context != nil) {
+		return errors.New("saved static analyzers do not match their context record")
 	}
 	// A saved policy can predate rules in the current registry.
 	for _, finding := range report.Findings {

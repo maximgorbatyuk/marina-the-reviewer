@@ -84,11 +84,16 @@ func (s Selection) parseMetrics(ctx context.Context, source *review.SourceSnapsh
 func (s *Selection) prepareTypeContext(ctx context.Context, policy Policy) error {
 	languages := map[Language]bool{}
 	for _, file := range s.files {
-		if file.coverage.Status == "checked" && typeSourcesEnabled(policy, file.coverage.Language) {
-			languages[file.coverage.Language] = true
+		if file.coverage.Status == "checked" {
+			language := file.coverage.Language
+			if typeSourcesEnabled(policy, language) {
+				languages[language], s.typeContext = true, true
+			} else if duplicatesEnabled(policy, language) {
+				languages[language] = true
+			}
 		}
 	}
-	if languages[TypeScript] {
+	if languages[TypeScript] && typeSourcesEnabled(policy, TypeScript) {
 		languages[JavaScript] = true
 	}
 	var suffixes []string
@@ -114,7 +119,10 @@ func (s *Selection) prepareTypeContext(ctx context.Context, policy Policy) error
 func (s Selection) analyzeTypes(ctx context.Context, policy Policy, language Language, parse func(context.Context, *review.SourceSnapshot, string) (sourceMetrics, error), before, after []analyzedSource, results map[string]structuralFileResult) error {
 	var markers, gaps [2][]string
 	beforeFunctions, afterFunctions := before, after
-	if language == TypeScript {
+	measureDuplicates := duplicatesEnabled(policy, language)
+	changedBase := map[string]bool{}
+	includeJavaScript := language == TypeScript && typeSourcesEnabled(policy, TypeScript)
+	if includeJavaScript {
 		before, after = slices.Clone(before), slices.Clone(after)
 		for _, file := range s.snapshot.Files {
 			for revision, source := range []*review.SourceSnapshot{file.Base, file.Head} {
@@ -140,6 +148,10 @@ func (s Selection) analyzeTypes(ctx context.Context, policy Policy, language Lan
 		}
 	}
 	for _, file := range s.snapshot.Files {
+		if measureDuplicates && file.Operation != "A" && file.Operation != "C" && file.Operation != "context" &&
+			DetectLanguage(file.OldPath) == language {
+			changedBase[file.OldPath] = true
+		}
 		if file.Operation != "A" && DetectLanguage(file.OldPath) == language &&
 			(file.Base == nil || file.BaseIsSymlink || strings.HasPrefix(file.Base.Content, "version https://git-lfs.github.com/spec/v1\n")) {
 			gaps[review.Base] = append(gaps[review.Base], file.OldPath)
@@ -159,7 +171,7 @@ func (s Selection) analyzeTypes(ctx context.Context, policy Policy, language Lan
 			}
 			source := &s.context.Sources[i]
 			actual, suffix := matchLanguage(source.Path)
-			if actual != language && (language != TypeScript || actual != JavaScript) {
+			if actual != language && (!includeJavaScript || actual != JavaScript) {
 				continue
 			}
 			key := sourceKey{source.Path, source.Sha256}
@@ -172,7 +184,7 @@ func (s Selection) analyzeTypes(ctx context.Context, policy Policy, language Lan
 				}
 				cached[key] = metrics
 			}
-			entry := analyzedSource{path: source.Path, language: language, metrics: metrics}
+			entry := analyzedSource{path: source.Path, language: actual, metrics: metrics}
 			if source.Revision == review.Base {
 				before = append(before, entry)
 			} else {
@@ -187,6 +199,12 @@ func (s Selection) analyzeTypes(ctx context.Context, policy Policy, language Lan
 				gaps[gap.Revision] = append(gaps[gap.Revision], gap.Path)
 			}
 		}
+	}
+	if measureDuplicates {
+		compareDuplicates(ctx, language, policy, before, after, gaps, changedBase, results)
+	}
+	if !typeSourcesEnabled(policy, language) {
+		return ctx.Err()
 	}
 	base := indexTypes(ctx, language, before, markers[review.Base], gaps[review.Base])
 	head := indexTypes(ctx, language, after, markers[review.Head], gaps[review.Head])

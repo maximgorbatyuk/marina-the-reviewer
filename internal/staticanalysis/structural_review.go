@@ -9,18 +9,24 @@ import (
 )
 
 type sourceMetrics struct {
-	packageName     string
-	codeLines       int
-	functions       []functionMetrics
-	complete        bool
-	reason          string
-	types           []typePart
-	typeAliases     map[string]string
-	semanticIssues  []semanticIssue
-	semanticReasons map[RuleID]string
-	goNames         map[string]bool
-	goErrorResults  map[string][]bool
-	goConstrained   bool
+	packageName            string
+	codeLines              int
+	functions              []functionMetrics
+	complete               bool
+	reason                 string
+	types                  []typePart
+	typeAliases            map[string]string
+	semanticIssues         []semanticIssue
+	semanticReasons        map[RuleID]string
+	goNames                map[string]bool
+	goErrorResults         map[string][]bool
+	goConstrained          bool
+	duplicateTokens        []metricToken
+	duplicateTokenLimited  bool
+	duplicateContent       string
+	duplicateBoundaries    map[int]bool
+	duplicateLiterals      []duplicateLiteral
+	duplicateLiteralReason string
 }
 
 type functionMetrics struct {
@@ -36,6 +42,9 @@ type functionMetrics struct {
 	booleanReferences                           []booleanParameterReference
 	goBooleanParams                             []goBooleanParameter
 	semanticIssues                              []semanticIssue
+	duplicateBody                               branchSpan
+	duplicateShape                              string
+	duplicateSynthetic                          bool
 }
 
 type booleanParameterReference struct {
@@ -75,7 +84,8 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 	symbolsEnabled := slices.ContainsFunc(ids, func(id RuleID) bool { return id != MaxFileLines && policy.Rule(language, id).Enabled })
 	symbolsEnabled = symbolsEnabled || branchesEnabled(policy, language) || semanticEnabled(policy, language, false)
 	measureTypes := typesEnabled(policy, language)
-	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled && !measureTypes && !semanticEnabled(policy, language, true) {
+	measureDuplicates := duplicatesEnabled(policy, language)
+	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled && !measureTypes && !measureDuplicates && !semanticEnabled(policy, language, true) {
 		return results, nil
 	}
 	for _, selected := range s.files {
@@ -187,7 +197,7 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 			results[entry.path] = result
 		}
 	}
-	if measureTypes || policy.Rule(language, MaxBooleanParameters).Enabled {
+	if measureTypes || measureDuplicates || policy.Rule(language, MaxBooleanParameters).Enabled {
 		if err := s.analyzeTypes(ctx, policy, language, parse, before, after, results); err != nil {
 			return nil, err
 		}

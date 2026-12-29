@@ -139,15 +139,40 @@ severity.%[1]s = "error"
 	wantFormatting := []RuleID{MaxLineLength, TrailingWhitespace, MaxConsecutiveBlankLines, MissingFinalNewline}
 	wantBranches := []RuleID{DuplicateConditions, IdenticalBranches, DuplicateSwitchCases, EmptyCatch, EmptyConditionalBlock, NestedTernaryOperator}
 	wantSemantic := []RuleID{UnreachableCode, SelfAssignment, IgnoredError, UnusedVariable, UnusedImport, RedundantBooleanComparison, UnnecessaryElse}
-	wantRules := slices.Concat(wantFormatting, wantMetrics, wantBranches, wantTypes, wantSemantic)
+	wantDuplicates := []RuleID{DuplicateCodeBlocks, DuplicateMethods, DuplicateStringLiterals}
+	wantRules := slices.Concat(wantFormatting, wantMetrics, wantBranches, wantTypes, wantSemantic, wantDuplicates)
 	if !reflect.DeepEqual(structuralRuleIDs(), wantMetrics) || !reflect.DeepEqual(formattingRuleIDs(), wantFormatting) ||
 		!reflect.DeepEqual(branchRuleIDs(), wantBranches) || !reflect.DeepEqual(typeRuleIDs(), wantTypes) ||
-		!reflect.DeepEqual(semanticRuleIDs(), wantSemantic) || !reflect.DeepEqual(RuleIDs(), wantRules) {
+		!reflect.DeepEqual(semanticRuleIDs(), wantSemantic) || !reflect.DeepEqual(duplicateRuleIDs(), wantDuplicates) ||
+		!reflect.DeepEqual(RuleIDs(), wantRules) {
 		t.Fatal("rule scopes do not partition the registered rules in order")
 	}
-	for _, id := range slices.Concat(wantBranches, wantSemantic) {
+	for _, id := range slices.Concat(wantBranches, wantSemantic, []RuleID{DuplicateMethods}) {
 		if _, err := parsePolicy([]byte(strings.ToLower(string(id)) + " = 1")); err == nil {
 			t.Errorf("accepted a numerical threshold for %s", id)
+		}
+	}
+}
+
+func TestStaticDuplicatePolicy(t *testing.T) {
+	for _, test := range []struct {
+		id                    RuleID
+		minimum, defaultValue int
+	}{{DuplicateCodeBlocks, 1, 10}, {DuplicateStringLiterals, 2, 2}} {
+		key := strings.ToLower(string(test.id))
+		entry, ok := ruleByKey(key)
+		if !ok || entry.bound != LowerBound || entry.defaultValue.Threshold != test.defaultValue {
+			t.Fatalf("unexpected definition: %+v", entry)
+		}
+		policy := loadTestPolicy(t, fmt.Sprintf("%[1]s = %[2]d\nenabled.%[1]s = false\n[languages.go]\n%[1]s = 17\nseverity.%[1]s = \"error\"\n", key, test.minimum))
+		if got := policy.Rule(Go, test.id); got != (RuleSettings{Threshold: 17, Severity: Error}) {
+			t.Errorf("invalid override of %s: %+v", key, got)
+		}
+		if got := policy.Rule(Java, test.id); got != (RuleSettings{Threshold: test.minimum, Severity: Warning}) {
+			t.Errorf("invalid minimum of %s: %+v", key, got)
+		}
+		if _, err := parsePolicy([]byte(fmt.Sprintf("%s = %d", key, test.minimum-1))); err == nil {
+			t.Errorf("%s accepted a value below its minimum", key)
 		}
 	}
 }

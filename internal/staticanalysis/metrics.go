@@ -303,7 +303,11 @@ func scanGoMetrics(ctx context.Context, source string, physical *token.File, sit
 			if value == "" {
 				value = kindName
 			}
-			tokens = append(tokens, metricToken{offset, offset + len(value), value})
+			end := offset + len(value)
+			if kind == token.STRING && value[0] == '`' {
+				end = offset + strings.IndexByte(source[offset+1:], '`') + 2
+			}
+			tokens = append(tokens, metricToken{offset, end, value})
 		}
 		bodies.writeAt(offset, kindName, literal, semicolons)
 		types.writeAt(offset, kindName, literal, semicolons)

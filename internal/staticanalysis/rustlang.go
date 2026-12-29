@@ -59,6 +59,7 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 	if err != nil || !result.complete {
 		return result, err
 	}
+	result.duplicateLiterals, result.duplicateLiteralReason = rustDuplicateLiterals(ctx, root, source.Content)
 	if err := finishTypeParts(ctx, source.Content, sites.types); err != nil {
 		return sourceMetrics{}, err
 	}

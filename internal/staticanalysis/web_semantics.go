@@ -30,6 +30,9 @@ func (m *webSemanticCollector) visit(node, parent transit.Node, scope *webValueS
 		visit.context = ""
 	}
 	kind := node.Kind()
+	if m.duplicates != nil {
+		m.noteDuplicateLoader(node, scope)
+	}
 	switch kind {
 	case "import_statement":
 		return

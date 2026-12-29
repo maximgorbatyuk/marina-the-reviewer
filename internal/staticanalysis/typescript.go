@@ -10,7 +10,7 @@ import (
 
 func parseTypeScriptMetrics(ctx context.Context, source *review.SourceSnapshot, suffix string) (sourceMetrics, error) {
 	if suffix == ".tsx" {
-		return parseWebMetrics(ctx, source, tsx.Language(), true)
+		return parseWebMetrics(ctx, source, tsx.Language(), true, false)
 	}
-	return parseWebMetrics(ctx, source, typescript.Language(), true)
+	return parseWebMetrics(ctx, source, typescript.Language(), true, suffix == ".cts")
 }

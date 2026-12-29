@@ -10,7 +10,7 @@ import (
 	"github.com/xo/transit"
 )
 
-func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar *transit.Language, typed bool) (sourceMetrics, error) {
+func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar *transit.Language, typed, commonJS bool) (sourceMetrics, error) {
 	if source == nil {
 		return sourceMetrics{}, ctx.Err()
 	}
@@ -31,10 +31,15 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 	var sites []treeMetricSite
 	types := webTypeCollector{ctx: ctx, source: input, typed: typed, aliases: make(map[string]string)}
 	branchShapeBudget := maxTreeNodes
-	if !collectWebFunctions(ctx, input, root, transit.Node{}, webScope{}, &sites, &branchShapeBudget, &types) {
+	duplicates := webDuplicateCollector{source: input, commonJS: commonJS}
+	if len(tokens) <= maxDuplicateTokensPerFile {
+		duplicates.shapeBudget = maxTreeNodes
+		duplicates.boundaryEnds = make(map[int]bool)
+	}
+	if !collectWebFunctions(ctx, input, root, transit.Node{}, webScope{}, &sites, &branchShapeBudget, &types, &duplicates) {
 		return sourceMetrics{reason: "syntax_incomplete"}, ctx.Err()
 	}
-	semantic := collectWebSemanticEvidence(ctx, input, root)
+	semantic := collectWebSemanticEvidence(ctx, input, root, &duplicates)
 	for i := range sites {
 		if evidence := semantic[sites[i].start]; evidence != nil {
 			sites[i].semantic = *evidence
@@ -48,6 +53,9 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 		return sourceMetrics{}, err
 	}
 	result.types, result.typeAliases = types.parts, types.aliases
+	if err := duplicates.finish(ctx, source.Content, &result); err != nil {
+		return sourceMetrics{}, err
+	}
 	if file := semantic[webFileEvidence]; file != nil {
 		result.semanticIssues, result.semanticReasons, err = finishSemanticEvidence(ctx, source.Content, *file)
 		if err != nil {
@@ -66,11 +74,12 @@ type webScope struct {
 	types           webTypePath
 }
 
-func collectWebFunctions(ctx context.Context, input []byte, node, parent transit.Node, scope webScope, sites *[]treeMetricSite, branchShapeBudget *int, types *webTypeCollector) bool {
+func collectWebFunctions(ctx context.Context, input []byte, node, parent transit.Node, scope webScope, sites *[]treeMetricSite, branchShapeBudget *int, types *webTypeCollector, duplicates *webDuplicateCollector) bool {
 	if ctx.Err() != nil {
 		return false
 	}
 	scope.types = types.enter(node, parent, scope.types)
+	duplicates.note(node, parent)
 	switch node.Kind() {
 	case "class", "class_declaration", "abstract_class_declaration", "internal_module", "module":
 		name := webDeclaredName(input, node, parent)
@@ -105,12 +114,12 @@ func collectWebFunctions(ctx context.Context, input []byte, node, parent transit
 				values: values, booleanUnknown: unknown, booleanReferences: booleanReferences,
 			},
 			start: node.StartByte(), end: node.EndByte(), bodyStart: body.StartByte(), bodyEnd: body.EndByte(),
-			branches: flow.branches,
+			branches: flow.branches, duplicateShape: webBranchShape(ctx, &duplicates.shapeBudget, body),
 		})
 		scope.function = webQualifiedName(scope.function, name)
 	}
 	for child := range node.NamedChildren() {
-		if !collectWebFunctions(ctx, input, child, node, scope, sites, branchShapeBudget, types) {
+		if !collectWebFunctions(ctx, input, child, node, scope, sites, branchShapeBudget, types, duplicates) {
 			return false
 		}
 	}

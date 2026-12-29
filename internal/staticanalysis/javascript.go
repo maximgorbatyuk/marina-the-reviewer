@@ -7,6 +7,6 @@ import (
 	"github.com/xo/transit/grammars/javascript"
 )
 
-func parseJavaScriptMetrics(ctx context.Context, source *review.SourceSnapshot, _ string) (sourceMetrics, error) {
-	return parseWebMetrics(ctx, source, javascript.Language(), false)
+func parseJavaScriptMetrics(ctx context.Context, source *review.SourceSnapshot, suffix string) (sourceMetrics, error) {
+	return parseWebMetrics(ctx, source, javascript.Language(), false, suffix == ".cjs")
 }

@@ -32,13 +32,18 @@ func TestStaticGoMatchingRetainedNameAndCopy(t *testing.T) {
 	code, result := staticGoMatchingReview(t,
 		map[string]string{"old.go": header + anchor + old},
 		map[string]string{"old.go": header + anchor + copied, "separate.go": header + grown})
-	if code != 0 || result.Status != staticanalysis.Complete || len(result.Findings) != 2 {
-		t.Fatalf("expected one new function and one length increase, got exit %d, status %s, findings %+v", code, result.Status, result.Findings)
+	if code != 0 || result.Status != staticanalysis.Complete || len(result.Findings) != 3 {
+		t.Fatalf("expected two length findings and a copied block, got exit %d, status %s, findings %+v", code, result.Status, result.Findings)
 	}
-	copyFinding, growth := result.Findings[0], result.Findings[1]
+	copyFinding, copiedBlock, growth := result.Findings[0], result.Findings[1], result.Findings[2]
 	if copyFinding.RuleID != staticanalysis.MaxFunctionLines || copyFinding.Path != "old.go" || copyFinding.Symbol != "copyStable" ||
 		copyFinding.Base != nil || copyFinding.Head == nil || *copyFinding.Head != 13 || copyFinding.Delta != nil {
 		t.Fatalf("copied function must be new: %+v", copyFinding)
+	}
+	if copiedBlock.RuleID != staticanalysis.DuplicateCodeBlocks || copiedBlock.Path != "old.go" ||
+		copiedBlock.Range.StartLine != 6 || copiedBlock.Head == nil || *copiedBlock.Head != 10 ||
+		len(copiedBlock.Related) != 1 || copiedBlock.Related[0].Path != "separate.go" || copiedBlock.Related[0].Range.StartLine != 4 {
+		t.Fatalf("copied block must refer to the moved original: %+v", copiedBlock)
 	}
 	if growth.RuleID != staticanalysis.MaxFunctionLines || growth.Path != "separate.go" || growth.Symbol != "stable" ||
 		growth.Base == nil || *growth.Base != 13 || growth.Head == nil || *growth.Head != 14 || growth.Delta == nil || *growth.Delta != 1 {

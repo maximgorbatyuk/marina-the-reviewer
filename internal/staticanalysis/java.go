@@ -48,7 +48,7 @@ func parseJavaMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 			token.spelling = string(translated)
 		}
 	}
-	sites, ok := javaMetricSites(ctx, root, input)
+	sites, literals, literalReason, ok := javaMetricSites(ctx, root, input)
 	if !ok {
 		return sourceMetrics{reason: "structural_budget_limit"}, ctx.Err()
 	}
@@ -63,6 +63,7 @@ func parseJavaMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 		return sourceMetrics{}, err
 	}
 	result.types, result.typeAliases = javaTypeParts(ctx, root, input, packageName)
+	result.duplicateLiterals, result.duplicateLiteralReason = literals, literalReason
 	return result, finishTypeParts(ctx, source.Content, result.types)
 }
 
@@ -89,10 +90,13 @@ type javaMetricScope struct {
 	owner, enclosing string
 	recordParameters transit.Node
 	isRecord         bool
+	templateLiteral  bool
 }
 
-func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalInput) ([]treeMetricSite, bool) {
+func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalInput) ([]treeMetricSite, []duplicateLiteral, string, bool) {
 	var sites []treeMetricSite
+	var literals []duplicateLiteral
+	literalReason := ""
 	var walk func(transit.Node, javaMetricScope, int) bool
 	walk = func(node transit.Node, scope javaMetricScope, depth int) bool {
 		if ctx.Err() != nil || depth > maxTreeDepth {
@@ -100,6 +104,24 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 		}
 		kind := node.Kind()
 		switch kind {
+		case "import_declaration":
+			return true
+		case "string_literal":
+			if !scope.templateLiteral && literalReason != "duplicate_literal_limit" {
+				start, end := node.StartByte(), node.EndByte()
+				value, ok := javaStringLiteral(node.Text(input.data))
+				switch {
+				case !ok:
+					literalReason = "java_string_literal_unverified"
+				case value == "":
+				case len(literals) == maxDuplicateLiteralsPerFile:
+					literalReason = "duplicate_literal_limit"
+				default:
+					literals = append(literals, duplicateLiteral{
+						span: branchSpan{start: input.originalOffset(start), end: input.originalOffset(end)}, value: value,
+					})
+				}
+			}
 		case "class_declaration", "interface_declaration", "record_declaration", "enum_declaration", "annotation_type_declaration", "enum_constant":
 			if name, ok := node.ChildByFieldName("name"); ok {
 				scope.owner = javaQualifiedName(scope.owner, name.Text(input.data))
@@ -142,6 +164,7 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 		}
 		for child := range node.NamedChildren() {
 			childScope := scope
+			childScope.templateLiteral = kind == "template_expression"
 			if kind == "object_creation_expression" && child.Kind() == "class_body" {
 				childScope.owner = javaQualifiedName(scope.owner, "anonymous")
 				childScope.isRecord = false
@@ -153,7 +176,7 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 		return true
 	}
 	ok := walk(root, javaMetricScope{}, 0)
-	return sites, ok
+	return sites, literals, literalReason, ok
 }
 
 func javaQualifiedName(owner, name string) string {

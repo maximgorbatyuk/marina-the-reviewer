@@ -117,11 +117,12 @@ func (r Result) MeetsSeverity(minimum Severity) bool {
 
 // Selection keeps snapshots validated before the caller reads local settings.
 type Selection struct {
-	snapshot review.Snapshot
-	files    []selectedFile
-	checked  int
-	context  *review.StaticContext
-	webCache map[webSourceKey]sourceMetrics
+	snapshot    review.Snapshot
+	files       []selectedFile
+	checked     int
+	context     *review.StaticContext
+	webCache    map[webSourceKey]sourceMetrics
+	typeContext bool
 }
 
 type selectedFile struct {
@@ -148,6 +149,7 @@ func RulesForLanguage(language Language) []RuleID {
 				ids = append(ids, id)
 			}
 		}
+		ids = append(ids, duplicateRuleIDs()...)
 	}
 	return ids
 }
@@ -215,12 +217,17 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 		if s.context != nil {
 			metadata := s.context.Record()
 			result.Context = &metadata
-			result.Analyzers = append(result.Analyzers, "type-index/v1")
+			if s.typeContext {
+				result.Analyzers = append(result.Analyzers, "type-index/v1")
+			} else {
+				result.Analyzers = append(result.Analyzers, "pinned-source-context/v1")
+			}
 		}
 	}
 	structuralFiles := map[string]structuralFileResult{}
 	checkedBranches := false
 	checkedSemantics := false
+	checkedDuplicates := false
 	for _, language := range SupportedLanguages() {
 		adapter, exists := structuralAdapters[language]
 		if !exists {
@@ -235,6 +242,7 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 			result.Analyzers = append(result.Analyzers, adapter.identity)
 			checkedBranches = checkedBranches || branchesEnabled(policy, language)
 			checkedSemantics = checkedSemantics || semanticEnabled(policy, language, false) || semanticEnabled(policy, language, true)
+			checkedDuplicates = checkedDuplicates || duplicatesEnabled(policy, language)
 		}
 	}
 	if checkedBranches {
@@ -242,6 +250,9 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 	}
 	if checkedSemantics {
 		result.Analyzers = append(result.Analyzers, "syntax-semantics/v1")
+	}
+	if checkedDuplicates {
+		result.Analyzers = append(result.Analyzers, "normalized-duplicates/v1")
 	}
 	unsupported := 0
 	for _, selection := range s.files {
@@ -301,6 +312,9 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 						reason = structure.fileReason
 					}
 					coverage.addRule(id, policy, violations[id], cmp.Or(reason, structure.ruleReasons[id]))
+				}
+				for _, id := range duplicateRuleIDs() {
+					coverage.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
 				}
 			}
 		}

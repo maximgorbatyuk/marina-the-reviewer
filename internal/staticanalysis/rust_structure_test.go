@@ -124,6 +124,11 @@ func TestStaticRustPinnedStructure(t *testing.T) {
 		MaxSwitchCases: {2, 3}, MaxCallChainLength: {2, 4},
 	}
 	policy := rustMetricsFixturePolicy()
+	for _, id := range duplicateRuleIDs() {
+		settings := policy.Rule(Rust, id)
+		settings.Enabled = false
+		policy.Rules[Rust][id] = settings
+	}
 	for rule, values := range want {
 		policy.Rules[Rust][rule] = RuleSettings{Enabled: true, Severity: Warning, Threshold: values[0]}
 	}

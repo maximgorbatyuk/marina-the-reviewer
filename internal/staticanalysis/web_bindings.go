@@ -15,6 +15,7 @@ type webBinding struct {
 	initializer transit.Node
 	scope       *webValueScope
 	rule        RuleID
+	fileVar     bool
 	mutable     bool
 	used        bool
 	ambiguous   bool
@@ -56,15 +57,19 @@ type webSemanticCollector struct {
 	jsx          bool
 	jsxFactories []string
 	module       bool
+	duplicates   *webDuplicateCollector
 }
 
 const webFileEvidence = -1
 
-func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit.Node) map[int]*semanticEvidence {
+func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit.Node, duplicates *webDuplicateCollector) map[int]*semanticEvidence {
 	m := webSemanticCollector{
 		ctx: ctx, source: source, remaining: maxTreeNodes * 4,
 		boundaries: make(map[transit.Node]*webValueScope), declarations: make(map[transit.Node]bool),
 		evidence: make(map[int]*semanticEvidence), completions: make(map[transit.Node]webCompletion),
+	}
+	if len(duplicates.requireSources) > 0 {
+		m.duplicates = duplicates
 	}
 	for child := range root.NamedChildren() {
 		if !webTrivia(child.Kind()) {
@@ -94,6 +99,9 @@ func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit
 	outer := &webValueScope{callable: webFileEvidence, varScope: true}
 	m.collectDeclarations(root, transit.Node{}, outer, "")
 	if m.remaining > 0 && ctx.Err() == nil {
+		if m.duplicates != nil && !m.duplicates.commonJS {
+			m.duplicates.commonJS = m.webCommonJS(root, outer)
+		}
 		m.visit(root, transit.Node{}, outer, webVisit{})
 	}
 	if m.remaining > 0 && ctx.Err() == nil {
@@ -101,6 +109,9 @@ func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit
 		return m.evidence
 	}
 	// An incomplete walk cannot prove that an apparent absence of reads is real.
+	if m.duplicates != nil {
+		m.duplicates.loaderUnproved = true
+	}
 	m.evidence = make(map[int]*semanticEvidence)
 	for _, rule := range []RuleID{UnreachableCode, SelfAssignment, UnusedVariable, UnusedImport, RedundantBooleanComparison, UnnecessaryElse} {
 		m.at(webFileEvidence).limitRule(rule, "web_semantic_budget")
@@ -161,18 +172,20 @@ func (m *webSemanticCollector) collectDeclarations(node, parent transit.Node, sc
 		pattern, _ := node.ChildByFieldName("name")
 		initializer, _ := node.ChildByFieldName("value")
 		target := scope
-		if parent.Kind() == "variable_declaration" {
+		varDeclaration := parent.Kind() == "variable_declaration"
+		if varDeclaration {
 			target = webVarScope(scope)
 		}
-		m.localPattern(target, pattern, initializer, !webHasDirectChild(parent, "const"), context)
+		m.localPattern(target, pattern, initializer, !webHasDirectChild(parent, "const"), varDeclaration, context)
 	case "for_in_statement":
 		if declaration, hasDeclaration := node.ChildByFieldName("kind"); hasDeclaration {
 			pattern, _ := node.ChildByFieldName("left")
 			target := scope
-			if declaration.Kind() == "var" {
+			varDeclaration := declaration.Kind() == "var"
+			if varDeclaration {
 				target = webVarScope(scope)
 			}
-			m.localPattern(target, pattern, transit.Node{}, declaration.Kind() != "const", context)
+			m.localPattern(target, pattern, transit.Node{}, declaration.Kind() != "const", varDeclaration, context)
 		}
 	case "catch_clause":
 		if parameter, ok := node.ChildByFieldName("parameter"); ok {
@@ -263,7 +276,7 @@ func webExposeScopes(scope *webValueScope) {
 	}
 }
 
-func (m *webSemanticCollector) localPattern(scope *webValueScope, pattern, initializer transit.Node, mutable bool, context string) {
+func (m *webSemanticCollector) localPattern(scope *webValueScope, pattern, initializer transit.Node, mutable, varDeclaration bool, context string) {
 	m.walkPattern(pattern, func(name transit.Node) {
 		rule := UnusedVariable
 		if scope.callable == webFileEvidence || scope.varScope && scope.parent != nil && scope.parent.values[m.identifier(name)] != nil {
@@ -275,6 +288,7 @@ func (m *webSemanticCollector) localPattern(scope *webValueScope, pattern, initi
 		}
 		if binding := m.declare(scope, name, rule, true, false, mutable, value); binding != nil {
 			binding.context = context
+			binding.fileVar = varDeclaration && scope.parent == nil
 		}
 	})
 }

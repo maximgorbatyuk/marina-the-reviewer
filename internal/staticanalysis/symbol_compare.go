@@ -56,20 +56,20 @@ type symbolPairing struct {
 	uncertain     []bool
 }
 
-func matchFunctions(ctx context.Context, base, head []analyzedSource) ([]functionMatch, error) {
+func pairFunctions(ctx context.Context, base, head []analyzedSource) (symbolPairing, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return symbolPairing{}, err
 	}
 	basePaths, unknownHead := make(map[string]bool, len(base)), map[string]bool{}
 	for _, file := range base {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return symbolPairing{}, err
 		}
 		basePaths[file.path] = file.metrics.complete
 	}
 	for _, file := range head {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return symbolPairing{}, err
 		}
 		if file.predecessor != "" && (!file.metrics.complete || file.baseUnavailable) {
 			unknownHead[file.predecessor] = true
@@ -93,16 +93,24 @@ func matchFunctions(ctx context.Context, base, head []analyzedSource) ([]functio
 	} {
 		pairs.match(ctx, pass.key, pass.countBlockedHead)
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return symbolPairing{}, err
 		}
 	}
 	for _, key := range []symbolKeyFunc{pinnedSignature, packageSymbolName, globalSymbolBody, transferredTypeMember, pinnedClosureWithoutParent} {
 		pairs.markUncertain(ctx, key)
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return symbolPairing{}, err
 		}
 	}
 	pairs.markClosuresInEditedParents(ctx)
+	return pairs, ctx.Err()
+}
+
+func matchFunctions(ctx context.Context, base, head []analyzedSource) ([]functionMatch, error) {
+	pairs, err := pairFunctions(ctx, base, head)
+	if err != nil {
+		return nil, err
+	}
 	var matches []functionMatch
 	var priorPaths map[*functionMetrics]string
 	branchMaps := map[string][]symbolLineBand{}
@@ -114,8 +122,8 @@ func matchFunctions(ctx context.Context, base, head []analyzedSource) ([]functio
 			match := functionMatch{file: ref.file.path, function: *ref.function, before: pairs.matched[i], ambiguous: ref.blocked || pairs.uncertain[i]}
 			if !match.ambiguous && match.before != nil && len(ref.function.branchIssues) != 0 && len(match.before.branchIssues) != 0 {
 				if priorPaths == nil {
-					priorPaths = make(map[*functionMetrics]string, len(before))
-					for _, prior := range before {
+					priorPaths = make(map[*functionMetrics]string, len(pairs.before))
+					for _, prior := range pairs.before {
 						priorPaths[prior.function] = prior.file.path
 					}
 				}

@@ -372,7 +372,8 @@ func TestStaticCSharpMoveAndCopy(t *testing.T) {
 		t.Fatalf("a moved method was treated as new: %+v", result.Findings)
 	}
 	result := analyze(moved, copied)
-	if len(result.Findings) != 1 || result.Findings[0].RuleID != MaxCyclomaticComplexity || result.Findings[0].Symbol != "Copy" || result.Findings[0].Base != nil {
+	if len(result.Findings) != 2 || result.Findings[0].RuleID != DuplicateMethods || result.Findings[0].Symbol != "Copy" ||
+		result.Findings[1].RuleID != MaxCyclomaticComplexity || result.Findings[1].Symbol != "Copy" || result.Findings[1].Base != nil {
 		t.Fatalf("a newly copied method was missed: %+v", result.Findings)
 	}
 }

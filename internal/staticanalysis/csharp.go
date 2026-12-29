@@ -29,14 +29,16 @@ type csharpScope struct {
 }
 
 type csharpMetrics struct {
-	ctx               context.Context
-	source            string
-	sites             []treeMetricSite
-	tokens            []metricToken
-	topLevel          []gositter.Node
-	topLevelCallables []gositter.Node
-	typeParts         []typePart
-	reason            string
+	ctx                    context.Context
+	source                 string
+	sites                  []treeMetricSite
+	tokens                 []metricToken
+	topLevel               []gositter.Node
+	topLevelCallables      []gositter.Node
+	typeParts              []typePart
+	reason                 string
+	duplicateLiterals      []duplicateLiteral
+	duplicateLiteralReason string
 }
 
 func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suffix string) (sourceMetrics, error) {
@@ -112,7 +114,7 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 		values := m.flowMetrics(0, m.topLevel...)
 		values[MaxBooleanParameters] = 0
 		m.sites = append(m.sites, treeMetricSite{
-			functionMetrics: functionMetrics{name: "top-level statements", values: values},
+			functionMetrics: functionMetrics{name: "top-level statements", values: values, duplicateSynthetic: true},
 			start:           start, end: end, bodyStart: start, bodyEnd: end,
 			branches: m.branchMetrics(gositter.Node{}, append(m.topLevel, m.topLevelCallables...)),
 		})
@@ -131,6 +133,7 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 	}
 	result.types = m.typeParts
 	result.typeAliases = m.csharpNamespaceImports(nodes)
+	result.duplicateLiterals, result.duplicateLiteralReason = m.duplicateLiterals, m.duplicateLiteralReason
 	if m.reason != "" {
 		return sourceMetrics{reason: m.reason}, ctx.Err()
 	}
@@ -156,6 +159,10 @@ func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int
 	}
 	if strings.HasPrefix(kind, "preproc_") {
 		return
+	}
+	switch kind {
+	case "string_literal", "verbatim_string_literal", "raw_string_literal":
+		m.collectDuplicateLiteral(node)
 	}
 	if node.ChildCount() == 0 {
 		if node.StartByte() < node.EndByte() {
