@@ -69,6 +69,12 @@ type Document struct {
 	Task          json.RawMessage `json:"task"`
 }
 
+// AIPlanVersion identifies the native plan format used by AI-only reviews.
+const AIPlanVersion = 1
+
+// StaticPlanVersion requires the static decision in a native plan.
+const StaticPlanVersion = 2
+
 // Plan binds source, routing, and prepared batches for validated execution and resume.
 type Plan struct {
 	SchemaVersion   int                 `json:"schemaVersion"`
@@ -81,6 +87,7 @@ type Plan struct {
 	Route           config.Route        `json:"route"`
 	Prepared        review.PreparedPlan `json:"prepared"`
 	DeadlineSeconds int                 `json:"deadlineSeconds"`
+	Static          *StaticStage        `json:"static,omitempty"`
 	bundle          *BundleStore
 }
 
@@ -217,7 +224,7 @@ func BuildDocumentContext(ctx context.Context, document review.Document, route c
 	if err = ctx.Err(); err != nil {
 		return Plan{}, err
 	}
-	return Plan{SchemaVersion: 1, Kind: "ReviewPlan", Producer: Identity(), Compatibility: Contract(), RunID: UUID(), PassID: UUID(), Document: document, Route: route, Prepared: prepared, DeadlineSeconds: 3600}, nil
+	return Plan{SchemaVersion: AIPlanVersion, Kind: "ReviewPlan", Producer: Identity(), Compatibility: Contract(), RunID: UUID(), PassID: UUID(), Document: document, Route: route, Prepared: prepared, DeadlineSeconds: 3600}, nil
 }
 
 // Validate uses a background context for callers without cancellation support.
@@ -230,8 +237,11 @@ func (p Plan) ValidateContext(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if p.SchemaVersion != 1 || p.Kind != "ReviewPlan" || p.Compatibility != Contract() || p.Prepared.Version != 3 || p.Prepared.Purpose != review.ArchitectureReview || p.DeadlineSeconds < 1 || p.DeadlineSeconds > 86400 {
+	if p.Kind != "ReviewPlan" || p.Compatibility != Contract() || p.Prepared.Version != 3 || p.Prepared.Purpose != review.ArchitectureReview || p.DeadlineSeconds < 1 || p.DeadlineSeconds > 86400 {
 		return errors.New("unsupported review plan")
+	}
+	if err := p.ValidateStaticStageContext(ctx); err != nil {
+		return err
 	}
 	if err := config.ValidateRoute(p.Route); err != nil {
 		return err

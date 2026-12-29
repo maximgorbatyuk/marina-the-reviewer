@@ -21,9 +21,35 @@ immutable `content/` parts and private `execution/` checkpoints. Standard output
 contains the public bundle manifest. Standard error contains safe phase records
 with wall and CPU times. The CLI does not fetch source or publish review comments.
 
+## Local analysis
+
+A new bundle defaults to `--mode all`. It saves the local report and selected
+policy before resolving an AI provider. The policy comes from
+`.marinadoreview/config.toml` in the invocation's working directory, with defaults
+for omitted settings. Use `--mode ai` to create a bundle with the original wire
+contract and invocation identity. Existing bundles without `mode` resume as AI
+bundles.
+
+`--mode static` finishes after the local stage. In `all` mode,
+`--stop-before-ai-on warning|error|critical` stops the review if the saved report
+has a finding at or above the threshold. These runs write a snapshot, a static
+stage and a `StaticReviewArchive` without creating a plan or execution journal.
+`archive --artifacts-dir` reads this archive offline and `--export-dir` copies the
+bundle and content parts. The result reference at `--output` and the archive at
+`--archive-output` both provide `staticRef` for the local result. A complete stop
+exits with code 10. A partial local report exits with code 3.
+
+A saved static stage binds the source, effective policy, report and decision to
+the first invocation. A resume verifies the saved stage against its source
+snapshot and uses it even if the working directory configuration has changed.
+When the decision permits AI, the bundle separately records the provider inputs
+and links the static stage from the execution plan. A routing or execution error
+after the local stage leaves the report available in the bundle. Provider prompts
+continue to use the regular review input.
+
 ## Identity and resume
 
-The command requires all three pinned commit IDs. The saved invocation binds the
+The command requires all three pinned commit IDs. The saved AI invocation binds the
 resolved repository path, those IDs, the exact policy and task hashes, normalized
 provider/routing/budget snapshots and resource policy. Repeating the command with
 a different input is rejected before HTTP. Credential values are excluded from
@@ -35,13 +61,14 @@ a plan can continue planning only when no execution checkpoint exists. An absent
 or damaged dependency does not trigger a new preparation or inference operation.
 A persisted `running` fence without its journal is an unknown outcome and blocks
 automatic inference. An in-flight or interrupted request is exported as unknown
-and is never resent by resume. Completed results are returned without HTTP.
+and is never resent by resume. Completed `all` and `static` results remain
+readable after the execution deadline, without another HTTP request.
 
 The private root writer lock covers the full command and is separate from the
-execution journal lock. Keep `bundle.json`, `plan.json`, `invocation.json`,
-`content/` and `execution/` for resumable work. A public export contains the bundle,
-physical plan and all content parts, but no provider configuration, credential
-file, reviewed Git repository or private execution journal. It can be read,
+execution journal lock. Keep `bundle.json` and `content/` for resumable work, as
+well as any `plan.json`, `invocation.json`, `ai-invocation.json` and `execution/`
+created for AI execution. A public export contains the bundle, its physical plan
+when present, and the content parts referenced by its artifacts. It can be read,
 validated and exported offline without the original private state. A completed
 public bundle cannot cause a new inference when read with `review`.
 
@@ -52,8 +79,11 @@ compatibility metadata, invocation hash, native IDs, the three source SHAs,
 selection version, semantic plan hash, physical plan-file SHA-256, status,
 first-invocation time, deadline and resource policy. Optional `exporter` identifies
 an offline export; the original producer and native result producer are retained.
-Its `entries` map uses the keys `snapshot`, `document`, `plan`, `result` and
-`archive`. Later entries can be absent when an earlier phase fails.
+Its `entries` map uses the keys `snapshot`, `document`, `plan`, `result`, `static`
+and `archive`. A static bundle records `mode`, `staticDigest` and
+`repositorySha256`. An allowed AI run also records `aiInvocationSha256` after
+committing its provider inputs. Later entries can be absent when an earlier phase
+fails.
 
 Each entry is a content reference:
 
@@ -86,7 +116,12 @@ The resolved entries are:
 | `document` | Existing version 1 `ReviewDocument`, with one full graph and all retained source context |
 | `plan` | Version 2 `ReviewPlan`; `documentRef` and prepared-batch references replace copies |
 | `result` | Existing version 1 `ReviewResult`, including the complete aggregate and candidate audit |
-| `archive` | Version 2 `ReviewExecutionArchive`, with work, attempt and output references |
+| `static` | Local report, effective policy, saved decision and their digest |
+| `archive` | Version 2 `ReviewExecutionArchive`, or `StaticReviewArchive` when the decision ends the review locally |
+
+Plans and execution archives from `all` mode include `staticRef` for the same
+local stage. `StaticReviewArchive` includes the decision, source and timing
+metadata, and `staticRef`.
 
 A plan's prepared batches are references to `ReviewPreparedBatch` version 2. Each
 contains `documentSha256` and `batch`, where the existing prepared batch retains
@@ -113,9 +148,11 @@ Resume does not rewrite a version 1 plan as version 2.
 The generated [bundle schema](../schemas/review-artifact-bundle-v2.schema.json),
 [plan schema](../schemas/review-plan-v2.schema.json),
 [prepared-batch schema](../schemas/review-prepared-batch-v2.schema.json) and
-[archive schema](../schemas/review-execution-archive-v2.schema.json) describe the
-public shapes. Source ownership, content integrity and semantic validation remain
-runtime checks.
+[execution archive schema](../schemas/review-execution-archive-v2.schema.json)
+describe AI artifacts. The
+[static archive schema](../schemas/static-bundle-archive-v2.schema.json) describes
+the local archive. Source ownership, content integrity and semantic validation
+remain runtime checks.
 
 ## Resource policy
 
@@ -123,7 +160,7 @@ runtime checks.
 | --- | ---: | --- |
 | `--max-bundle-unique-bytes` | 1073741824 | Total unique bytes in immutable content parts |
 | `--max-bundle-parts` | 4096 | Maximum unique content parts and parts in one reference |
-| `--deadline-seconds` | 3600 | Total deadline from the first invocation, including CPU phases and resume |
+| `--deadline-seconds` | 3600 | Total deadline from the first invocation, including CPU phases and unfinished work on resume |
 
 These values are part of the saved invocation. `archive --artifacts-dir` uses the
 saved policy without provider configuration. Each part has a fixed 4 MiB codec

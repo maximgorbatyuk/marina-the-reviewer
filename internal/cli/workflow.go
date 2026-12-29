@@ -25,7 +25,7 @@ type arguments struct {
 	config, runDir, eventsFile, archiveOutput, systemPrompt, promptFile, taskFile string
 	profile, fallback, baseURL, model, apiKey, apiKeyEnv, apiKeyFile              string
 	provider                                                                      string
-	runID, passID, clusterID, failOn                                              string
+	runID, passID, clusterID, failOn, stopBeforeAI                                string
 	noFallback, json, withUI                                                      bool
 	contextLength, maxOutput, batchIndex                                          int
 	requestTimeoutSeconds                                                         int
@@ -46,7 +46,7 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			byLanguage[language] = staticanalysis.RulesForLanguage(language)
 		}
 		return outputValue(map[string]any{"tool": "marina-the-reviewer", "command": "marinadoreview", "schemaVersion": 1, "protocolVersion": 3, "validationPolicyVersion": 2, "baselineCommit": engine.Baseline, "executionArchiveVersion": engine.ExecutionArchiveVersion, "reviewArtifactBundleVersion": engine.ReviewArtifactBundleVersion, "reviewResumeVersion": 1, "requestTimeoutOverrideVersion": 1, "providerIdentityVersion": 1, "backends": []string{"openai-compatible", "anthropic"}, "primaryFallback": true, "javaSemanticAnalysis": true, "goAstAnalysis": true, "goDependencyContext": true, "sourceSelectionVersion": review.CurrentSelectionVersion, "nonJavaFallback": true, "resume": true,
-			"staticAnalysis": map[string]any{"modes": []string{"ai", "static"}, "languages": languages, "rules": staticanalysis.RuleIDs(), "rulesByLanguage": byLanguage},
+			"staticAnalysis": map[string]any{"modes": []string{"ai", "static", "all"}, "languages": languages, "rules": staticanalysis.RuleIDs(), "rulesByLanguage": byLanguage},
 		}, "-", out, errOut)
 	}
 	if command == "config" {
@@ -103,19 +103,22 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		_, _ = fmt.Fprintln(errOut, "--provider requires plan or review")
 		return 2
 	}
+	mode, err := reviewMode(command, a)
+	if err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
+		return 2
+	}
+	if a.artifactsDir != "" {
+		return executeBundle(ctx, command, a, in, out, errOut)
+	}
+	a.mode = string(mode)
 	var staticCWD string
-	if a.mode == "static" {
+	if mode != engine.ModeAI {
 		staticCWD, err = staticWorkingDirectory(a)
 		if err != nil {
 			_, _ = fmt.Fprintln(errOut, err)
 			return 2
 		}
-	} else if a.mode != "" && a.mode != "ai" {
-		_, _ = fmt.Fprintln(errOut, "--mode must be ai or static")
-		return 2
-	}
-	if a.artifactsDir != "" {
-		return executeBundle(ctx, command, a, in, out, errOut)
 	}
 	if a.maxBundleUniqueBytes != runstore.MaximumBundleBytes || a.maxBundleParts != runstore.MaximumContentParts || a.deadlineSeconds != 3600 {
 		_, _ = fmt.Fprintln(errOut, "bundle resource flags require --artifacts-dir")
@@ -174,13 +177,9 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		_, _ = fmt.Fprintln(errOut, "invalid batch index or event output path")
 		return 2
 	}
-	if a.eventsFile != "" && a.output != "-" {
-		left, _ := filepath.Abs(a.eventsFile)
-		right, _ := filepath.Abs(a.output)
-		if left == right {
-			_, _ = fmt.Fprintln(errOut, "result and events require separate files")
-			return 2
-		}
+	if err := validateReviewOutputPaths(command, a); err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
+		return 2
 	}
 	if command == "config-init" {
 		path, e := configPath(a.config)
@@ -237,14 +236,34 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		if e != nil {
 			return fail(e, 5)
 		}
-		if a.mode == "static" {
-			return executeStatic(ctx, snap, staticCWD, a, out, errOut)
+		var stage *engine.StaticStage
+		if command == "review" && mode != engine.ModeAI {
+			stage, e = engine.ResolveStaticStage(ctx, snap, staticCWD, mode, staticanalysis.Severity(a.stopBeforeAI), nil)
+			if e != nil {
+				if errors.Is(e, engine.ErrStaticConfiguration) {
+					return fail(e, 2)
+				}
+				return fail(e, 5)
+			}
+			if !stage.AIAllowed() {
+				return finishLocalReview(ctx, snap, stage, startedAt, a, out, errOut)
+			}
+		}
+		var reportSource *htmlReviewSource
+		if a.withUI {
+			reportSource = &htmlReviewSource{snapshot: snap, startedAt: startedAt}
+		}
+		failReview := func(err error, code int, reason string) int {
+			if stage != nil {
+				return failAfterStatic(ctx, stage, reportSource, reason, err, code, a, out, errOut)
+			}
+			return fail(err, code)
 		}
 		var task json.RawMessage
 		if a.taskFile != "" {
 			task, e = read(a.taskFile)
 			if e != nil || !json.Valid(task) {
-				return fail(errors.New("task must be valid JSON"), 2)
+				return failReview(errors.New("task must be valid JSON"), 2, "task_invalid")
 			}
 		}
 		snapshot := engine.WrapSnapshot(snap, task)
@@ -254,37 +273,22 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		}
 		cfg, route, e := routing(a)
 		if e != nil {
-			return fail(e, 2)
+			return failReview(e, 2, "provider_configuration_failed")
 		}
 		prompt, e := loadPrompt(a, read)
 		if e != nil {
-			return fail(e, 2)
+			return failReview(e, 2, "prompt_invalid")
 		}
 		plan, e := engine.BuildContext(ctx, snapshot, route, prompt)
 		if e != nil {
-			return fail(e, 5)
+			return failReview(e, 5, "planning_failed")
 		}
-		var reportSource *htmlReviewSource
-		if a.withUI {
-			reportSource = &htmlReviewSource{snapshot: snap, startedAt: startedAt}
-		}
+		plan.AttachStaticStage(stage)
 		return executePlan(ctx, plan, cfg, a, reportSource, out, errOut)
 	case "plan":
 		raw, e := read(a.input)
 		if e != nil {
 			return fail(e, 5)
-		}
-		cfg, route, e := routing(a)
-		_ = cfg
-		if e != nil {
-			return fail(e, 2)
-		}
-		if route.Primary.Auth.Kind == "ephemeral" {
-			return fail(errors.New("saved plans require --api-key-env or --api-key-file; use review for a one-time --api-key"), 2)
-		}
-		prompt, e := loadPrompt(a, read)
-		if e != nil {
-			return fail(e, 2)
 		}
 		var header struct {
 			Kind string `json:"kind"`
@@ -292,18 +296,56 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		if json.Unmarshal(raw, &header) != nil {
 			return fail(errors.New("invalid input JSON"), 5)
 		}
+		var snapshot engine.Snapshot
+		var stage *engine.StaticStage
+		if header.Kind == "ReviewSnapshot" {
+			if json.Unmarshal(raw, &snapshot) != nil || snapshot.SchemaVersion != 1 || snapshot.Compatibility != engine.Contract() {
+				return fail(errors.New("invalid snapshot"), 5)
+			}
+		}
+		if mode == engine.ModeAll {
+			if header.Kind != "ReviewSnapshot" {
+				return fail(errors.New("plan --mode all requires a ReviewSnapshot with full pinned sources"), 2)
+			}
+			stage, e = engine.ResolveStaticStage(ctx, snapshot.Snapshot, staticCWD, mode, staticanalysis.Severity(a.stopBeforeAI), nil)
+			if e != nil {
+				if errors.Is(e, engine.ErrStaticConfiguration) {
+					return fail(e, 2)
+				}
+				return fail(e, 5)
+			}
+			if !stage.AIAllowed() {
+				return finishLocalReview(ctx, snapshot.Snapshot, stage, time.Now(), a, out, errOut)
+			}
+		}
+		failPlan := func(err error, code int, reason string) int {
+			if stage != nil {
+				return failAfterStatic(ctx, stage, nil, reason, err, code, a, out, errOut)
+			}
+			return fail(err, code)
+		}
+		_, route, e := routing(a)
+		if e != nil {
+			return failPlan(e, 2, "provider_configuration_failed")
+		}
+		if route.Primary.Auth.Kind == "ephemeral" {
+			return failPlan(errors.New("saved plans require --api-key-env or --api-key-file; use review for a one-time --api-key"), 2, "provider_configuration_failed")
+		}
+		prompt, e := loadPrompt(a, read)
+		if e != nil {
+			return failPlan(e, 2, "prompt_invalid")
+		}
 		var plan engine.Plan
 		switch header.Kind {
 		case "ReviewSnapshot":
-			var s engine.Snapshot
-			if json.Unmarshal(raw, &s) != nil {
-				return fail(errors.New("invalid snapshot"), 5)
-			}
-			plan, e = engine.BuildContext(ctx, s, route, prompt)
+			plan, e = engine.BuildContext(ctx, snapshot, route, prompt)
 		case "ReviewPlan":
 			var old engine.Plan
-			if json.Unmarshal(raw, &old) != nil || old.SchemaVersion != 1 || old.Compatibility != engine.Contract() {
+			if json.Unmarshal(raw, &old) != nil || old.Compatibility != engine.Contract() || (old.SchemaVersion != engine.AIPlanVersion && old.SchemaVersion != engine.StaticPlanVersion) {
 				return fail(errors.New("invalid plan"), 5)
+			}
+			if old.SchemaVersion == engine.StaticPlanVersion || old.Static != nil {
+				return fail(errors.New("run uses the saved static analysis; prepare a new snapshot to make another plan"), 2)
 			}
 			var task json.RawMessage
 			if len(old.Prepared.Batches) > 0 {
@@ -323,8 +365,9 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 			return fail(errors.New("plan requires a native snapshot, document or plan"), 5)
 		}
 		if e != nil {
-			return fail(e, 5)
+			return failPlan(e, 5, "planning_failed")
 		}
+		plan.AttachStaticStage(stage)
 		value = plan
 		if a.format == "marina-v3" {
 			if a.batchIndex > 0 {
@@ -345,9 +388,41 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		if json.Unmarshal(raw, &p) != nil {
 			return fail(errors.New("invalid plan JSON"), 5)
 		}
+		if e := p.ValidateStaticStageContext(ctx); e != nil {
+			if cancelled := contextExit(ctx, errOut); cancelled != 0 {
+				return cancelled
+			}
+			return fail(e, 5)
+		}
+		if p.Static != nil {
+			if a.format != "native" {
+				return fail(errors.New("saved static analysis requires the native output format"), 2)
+			}
+			if err := validateSavedPlanOutputPaths(a); err != nil {
+				return fail(err, 2)
+			}
+			if _, err := staticWorkingDirectory(a); err != nil {
+				return fail(err, 2)
+			}
+			if a.runDir == "" {
+				if _, err := review.FindingID(p.RunID, p.PassID, ""); err != nil {
+					return fail(errors.New("invalid plan identity"), 5)
+				}
+				a.runDir = filepath.Join("review-run", p.RunID)
+				if err := validateReviewOutputPaths("run", a); err != nil {
+					return fail(err, 2)
+				}
+			}
+		}
+		failConfiguration := func(err error) int {
+			if p.Static != nil {
+				return failAfterStatic(ctx, p.Static, nil, "provider_configuration_failed", err, 2, a, out, errOut)
+			}
+			return fail(err, 2)
+		}
 		cfg, e := loadConfig(a.config)
 		if e != nil {
-			return fail(e, 2)
+			return failConfiguration(e)
 		}
 		if a.apiKey != "" || a.apiKeyEnv != "" || a.apiKeyFile != "" {
 			count := 0
@@ -357,7 +432,7 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 				}
 			}
 			if count != 1 {
-				return fail(errors.New("use one credential override"), 2)
+				return failConfiguration(errors.New("use one credential override"))
 			}
 			token := a.apiKey
 			if token == "" {
@@ -367,7 +442,7 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 				}
 				token, e = config.ResolveToken(config.ProviderSnapshot{Auth: ref}, cfg, nil)
 				if e != nil {
-					return fail(e, 2)
+					return failConfiguration(e)
 				}
 			}
 			p.Route.RuntimeSecrets = map[string]string{p.Route.Primary.Name: token}
@@ -484,13 +559,16 @@ func parseArguments(command string, args []string, errOut io.Writer) (arguments,
 	f.StringVar(&a.config, "config", "", "provider configuration path")
 	f.StringVar(&a.runDir, "run-dir", "", "private resume directory")
 	f.StringVar(&a.artifactsDir, "artifacts-dir", "", "private version 2 artifact bundle and resume directory")
+	if command == "review" || command == "plan" {
+		f.StringVar(&a.mode, "mode", "", "review mode: ai, all, or static (review only)")
+		f.StringVar(&a.stopBeforeAI, "stop-before-ai-on", "", "stop all mode before AI on warning, error or critical")
+	}
 	if command == "review" {
-		f.StringVar(&a.mode, "mode", "", "ai (default) or static (local static analysis)")
 		f.BoolVar(&a.withUI, "with-ui", false, "save a static HTML report in ./tmp and open it in the default browser")
 		f.Usage = func() {
 			_, _ = fmt.Fprintln(errOut, "Usage of review:")
 			f.PrintDefaults()
-			_, _ = fmt.Fprintln(errOut, "\nStatic analysis reads .marinadoreview/config.toml from the working directory.\nExample config.toml:")
+			_, _ = fmt.Fprintln(errOut, "\nNative review defaults to all. Marina v3 defaults to ai.\nStatic analysis reads .marinadoreview/config.toml from the working directory.\nExample config.toml:")
 			_, _ = fmt.Fprint(errOut, staticanalysis.ConfigExample())
 		}
 	}
@@ -617,19 +695,28 @@ func loadPrompt(a arguments, read func(string) (json.RawMessage, error)) (string
 }
 
 func executePlan(ctx context.Context, p engine.Plan, c config.Config, a arguments, reportSource *htmlReviewSource, out, errOut io.Writer) int {
+	if p.Static != nil && ctx.Err() != nil {
+		return failAfterStatic(ctx, p.Static, reportSource, "canceled", ctx.Err(), 130, a, out, errOut)
+	}
 	if cancelled := contextExit(ctx, errOut); cancelled != 0 {
 		return cancelled
 	}
-	dir := a.runDir
-	if dir == "" {
-		dir = filepath.Join("review-run", p.RunID)
+	if a.runDir == "" {
+		a.runDir = filepath.Join("review-run", p.RunID)
+		if err := validateReviewOutputPaths("run", a); err != nil {
+			_, _ = fmt.Fprintln(errOut, err)
+			return 2
+		}
 	}
-	a.runDir = dir
+	dir := a.runDir
 	if err := validateArchivePaths("run", a); err != nil {
 		_, _ = fmt.Fprintln(errOut, err)
 		return 2
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		if p.Static != nil {
+			return failAfterStatic(ctx, p.Static, reportSource, "run_directory_failed", errors.New("run directory could not be created"), 5, a, out, errOut)
+		}
 		_, _ = fmt.Fprintln(errOut, "run directory could not be created")
 		return 5
 	}
@@ -642,7 +729,23 @@ func executePlan(ctx context.Context, p engine.Plan, c config.Config, a argument
 	} else {
 		result, err = engine.Run(ctx, p, c, dir)
 	}
+	planExpired := p.Static != nil && errors.Is(err, context.DeadlineExceeded)
 	if result.Kind == "" {
+		if p.Static != nil {
+			code := 5
+			reason := "execution_failed"
+			var configurationError *engine.ConfigurationError
+			switch {
+			case planExpired:
+				code, reason = 124, "deadline_exceeded"
+			case errors.As(err, &configurationError):
+				code, reason = 2, "provider_configuration_failed"
+			}
+			if err == nil {
+				err = errors.New("review returned no native AI result")
+			}
+			return failAfterStatic(ctx, p.Static, reportSource, reason, err, code, a, out, errOut)
+		}
 		if cancelled := contextExit(ctx, errOut); cancelled != 0 {
 			return cancelled
 		}
@@ -653,12 +756,25 @@ func executePlan(ctx context.Context, p engine.Plan, c config.Config, a argument
 		}
 		return 5
 	}
-	var wire any = result
-	if a.format == "marina-v3" {
-		wire = result.Result
-	}
-	if code := outputValue(wire, a.output, out, errOut); code != 0 {
-		return code
+	if p.Static != nil {
+		reason := "review_completed"
+		switch {
+		case planExpired:
+			reason = "deadline_exceeded"
+		case err != nil:
+			reason = "provider_review_incomplete"
+		}
+		if code := writeCombinedReview(ctx, p.Static, &result, reason, a, out, errOut); code != 0 {
+			return code
+		}
+	} else {
+		var wire any = result
+		if a.format == "marina-v3" {
+			wire = result.Result
+		}
+		if code := outputValue(wire, a.output, out, errOut); code != 0 {
+			return code
+		}
 	}
 	if a.archiveOutput != "" {
 		archive, archiveErr := engine.ExportArchive(dir)
@@ -687,17 +803,28 @@ func executePlan(ctx context.Context, p engine.Plan, c config.Config, a argument
 	if cancelled := contextExit(ctx, errOut); cancelled != 0 {
 		return cancelled
 	}
-	if reportSource != nil && hasHTMLReview(result.Status) {
-		if code := showHTMLReview(ctx, reportSource.snapshot, result, details, errOut); code != 0 {
+	if reportSource != nil && (p.Static != nil || hasHTMLReview(result.Status)) {
+		if code := showReviewHTML(ctx, reportSource.snapshot, result, details, p.Static, errOut); code != 0 {
 			return code
 		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(errOut, err)
+		if planExpired {
+			return 124
+		}
 		if result.Status == "failed" {
 			return 4
 		}
 		return 3
+	}
+	if p.Static != nil {
+		if p.Static.Report.Status == staticanalysis.Partial {
+			return 3
+		}
+		if p.Static.Report.MeetsSeverity(staticanalysis.Severity(a.failOn)) {
+			return 10
+		}
 	}
 	threshold := map[string]int{"warning": 1, "error": 2, "critical": 3}[a.failOn]
 	if threshold > 0 {

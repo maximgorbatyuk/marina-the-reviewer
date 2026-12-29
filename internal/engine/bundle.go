@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/config"
@@ -21,40 +22,45 @@ const ReviewArtifactBundleVersion = 2
 
 // ArtifactBundle binds content references and plan metadata so a review can move between machines.
 type ArtifactBundle struct {
-	SchemaVersion    int                            `json:"schemaVersion"`
-	Kind             string                         `json:"kind"`
-	Producer         Producer                       `json:"producer"`
-	Compatibility    Compatibility                  `json:"compatibility"`
-	InvocationSha256 string                         `json:"invocationSha256"`
-	RunID            string                         `json:"runId"`
-	PassID           string                         `json:"passId"`
-	BaseSha          string                         `json:"baseSha"`
-	StartSha         string                         `json:"startSha"`
-	HeadSha          string                         `json:"headSha"`
-	SelectionVersion int                            `json:"selectionVersion"`
-	PlanHash         string                         `json:"planHash"`
-	PlanFileSha256   string                         `json:"planFileSha256"`
-	Status           string                         `json:"status"`
-	StartedAt        time.Time                      `json:"startedAt"`
-	FinishedAt       *time.Time                     `json:"finishedAt,omitempty"`
-	DeadlineSeconds  int                            `json:"deadlineSeconds"`
-	ResourcePolicy   BundleResourcePolicy           `json:"resourcePolicy"`
-	Exporter         *Producer                      `json:"exporter,omitempty"`
-	Entries          map[string]runstore.ContentRef `json:"entries"`
+	SchemaVersion      int                            `json:"schemaVersion"`
+	Kind               string                         `json:"kind"`
+	Producer           Producer                       `json:"producer"`
+	Compatibility      Compatibility                  `json:"compatibility"`
+	InvocationSha256   string                         `json:"invocationSha256"`
+	RunID              string                         `json:"runId"`
+	PassID             string                         `json:"passId"`
+	BaseSha            string                         `json:"baseSha"`
+	StartSha           string                         `json:"startSha"`
+	HeadSha            string                         `json:"headSha"`
+	SelectionVersion   int                            `json:"selectionVersion"`
+	PlanHash           string                         `json:"planHash"`
+	PlanFileSha256     string                         `json:"planFileSha256"`
+	Status             string                         `json:"status"`
+	StartedAt          time.Time                      `json:"startedAt"`
+	FinishedAt         *time.Time                     `json:"finishedAt,omitempty"`
+	DeadlineSeconds    int                            `json:"deadlineSeconds"`
+	ResourcePolicy     BundleResourcePolicy           `json:"resourcePolicy"`
+	Exporter           *Producer                      `json:"exporter,omitempty"`
+	Entries            map[string]runstore.ContentRef `json:"entries"`
+	Mode               ReviewMode                     `json:"mode,omitempty"`
+	StaticDigest       string                         `json:"staticDigest,omitempty"`
+	RepositorySHA256   string                         `json:"repositorySha256,omitempty"`
+	AIInvocationSHA256 string                         `json:"aiInvocationSha256,omitempty"`
 }
 
 // BundlePlan stores plan identity with content references to avoid copying large source documents.
 type BundlePlan struct {
-	SchemaVersion   int                 `json:"schemaVersion"`
-	Kind            string              `json:"kind"`
-	Producer        Producer            `json:"producer"`
-	Compatibility   Compatibility       `json:"compatibility"`
-	RunID           string              `json:"runId"`
-	PassID          string              `json:"passId"`
-	DocumentRef     runstore.ContentRef `json:"documentRef"`
-	Route           config.Route        `json:"route"`
-	Prepared        BundlePreparedPlan  `json:"prepared"`
-	DeadlineSeconds int                 `json:"deadlineSeconds"`
+	SchemaVersion   int                  `json:"schemaVersion"`
+	Kind            string               `json:"kind"`
+	Producer        Producer             `json:"producer"`
+	Compatibility   Compatibility        `json:"compatibility"`
+	RunID           string               `json:"runId"`
+	PassID          string               `json:"passId"`
+	DocumentRef     runstore.ContentRef  `json:"documentRef"`
+	Route           config.Route         `json:"route"`
+	Prepared        BundlePreparedPlan   `json:"prepared"`
+	DeadlineSeconds int                  `json:"deadlineSeconds"`
+	StaticRef       *runstore.ContentRef `json:"staticRef,omitempty"`
 }
 
 // BundlePreparedPlan keeps batch references and coverage metadata together for bundle validation.
@@ -191,6 +197,92 @@ func (b *BundleStore) SnapshotContext(ctx context.Context) (Snapshot, error) {
 	return snapshot, review.ValidateSnapshotContext(ctx, snapshot.Snapshot)
 }
 
+// SaveStaticStageContext commits both content references together, before a provider can be selected.
+func (b *BundleStore) SaveStaticStageContext(ctx context.Context, snapshot Snapshot, stage *StaticStage, repository string) error {
+	if stage == nil || (stage.Mode != ModeStatic && stage.Mode != ModeAll) || b.Manifest.InvocationSha256 != "" {
+		return errors.New("bundle cannot replace its saved static invocation")
+	}
+	if snapshot.Kind != "ReviewSnapshot" || snapshot.SchemaVersion != 1 || snapshot.Compatibility != Contract() {
+		return errors.New("bundle source snapshot contract is invalid")
+	}
+	source := snapshot.Snapshot
+	if err := review.ValidateSnapshotContext(ctx, source); err != nil {
+		return err
+	}
+	if err := stage.ValidateContext(ctx, source.BaseSha, source.StartSha, source.HeadSha, source.ManifestSha256); err != nil {
+		return err
+	}
+	snapshotRef, err := b.Content.PutJSONContext(ctx, snapshot)
+	if err != nil {
+		return err
+	}
+	stageRef, err := b.Content.PutJSONContext(ctx, stage)
+	if err != nil {
+		return err
+	}
+	b.Manifest.Entries["snapshot"], b.Manifest.Entries["static"] = snapshotRef, stageRef
+	b.Manifest.BaseSha, b.Manifest.StartSha, b.Manifest.HeadSha = source.BaseSha, source.StartSha, source.HeadSha
+	b.Manifest.Mode, b.Manifest.StaticDigest = stage.Mode, stage.Digest
+	b.Manifest.RepositorySHA256 = review.Hash(repository)
+	b.Manifest.InvocationSha256 = b.staticInvocationHash()
+	return b.SaveManifestContext(ctx)
+}
+
+func (b *BundleStore) staticInvocationHash() string {
+	m := b.Manifest
+	data, _ := json.Marshal(struct {
+		Mode                                        ReviewMode
+		Repository, Base, Start, Head, StaticDigest string
+		Policy                                      BundleResourcePolicy
+	}{m.Mode, m.RepositorySHA256, m.BaseSha, m.StartSha, m.HeadSha, m.StaticDigest, m.ResourcePolicy})
+	return review.Hash("static-bundle-v1\n" + string(data))
+}
+
+func (b *BundleStore) hasStaticStage() bool {
+	_, hasRef := b.Manifest.Entries["static"]
+	return hasRef || b.Manifest.Mode != "" || b.Manifest.StaticDigest != "" || b.Manifest.RepositorySHA256 != "" || b.Manifest.AIInvocationSHA256 != ""
+}
+
+// StaticStageContext verifies the artifact and its source before a saved decision is used.
+func (b *BundleStore) StaticStageContext(ctx context.Context) (*StaticStage, error) {
+	if !b.hasStaticStage() {
+		return nil, ctx.Err()
+	}
+	snapshot, err := b.SnapshotContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.staticStageForSource(ctx, snapshot.Snapshot)
+}
+
+func (b *BundleStore) staticStageForSource(ctx context.Context, source review.Snapshot) (*StaticStage, error) {
+	if !b.hasStaticStage() {
+		return nil, ctx.Err()
+	}
+	m := b.Manifest
+	ref, ok := m.Entries["static"]
+	if !ok || m.Mode != ModeStatic && m.Mode != ModeAll || m.RepositorySHA256 == "" ||
+		m.StaticDigest == "" || m.InvocationSha256 != b.staticInvocationHash() ||
+		m.BaseSha != source.BaseSha || m.StartSha != source.StartSha || m.HeadSha != source.HeadSha {
+		return nil, errors.New("saved static bundle identity is invalid")
+	}
+	var stage StaticStage
+	if err := b.Content.DecodeContext(ctx, ref, &stage); err != nil {
+		return nil, err
+	}
+	if stage.Mode != m.Mode || stage.Digest != m.StaticDigest {
+		return nil, errors.New("saved static result differs from its bundle")
+	}
+	if err := stage.ValidateContext(ctx, source.BaseSha, source.StartSha, source.HeadSha, source.ManifestSha256); err != nil {
+		return nil, err
+	}
+	return &stage, nil
+}
+
+func sameBundleRef(a, b runstore.ContentRef) bool {
+	return a.Sha256 == b.Sha256 && a.ByteLength == b.ByteLength && slices.Equal(a.Parts, b.Parts)
+}
+
 // SharedDocument uses a background context for callers without cancellation support.
 func (b *BundleStore) SharedDocument() (Document, error) {
 	return b.SharedDocumentContext(context.Background())
@@ -274,6 +366,23 @@ func (b *BundleStore) SavePlanContext(ctx context.Context, plan Plan) error {
 	if b.Manifest.BaseSha != "" && (b.Manifest.BaseSha != plan.Document.BaseSha || b.Manifest.StartSha != plan.Document.StartSha || b.Manifest.HeadSha != plan.Document.HeadSha) {
 		return errors.New("plan source differs from the saved snapshot")
 	}
+	if err := plan.ValidateStaticStageContext(ctx); err != nil {
+		return err
+	}
+	stage, err := b.StaticStageContext(ctx)
+	if err != nil {
+		return err
+	}
+	var staticRef *runstore.ContentRef
+	if stage != nil {
+		if !stage.AIAllowed() || b.Manifest.AIInvocationSHA256 == "" || plan.Static == nil || plan.Static.Digest != stage.Digest {
+			return errors.New("plan does not match the saved static decision")
+		}
+		value := b.Manifest.Entries["static"]
+		staticRef = &value
+	} else if plan.Static != nil {
+		return errors.New("plan has no matching static artifact")
+	}
 	b.Manifest.BaseSha, b.Manifest.StartSha, b.Manifest.HeadSha = plan.Document.BaseSha, plan.Document.StartSha, plan.Document.HeadSha
 	b.document = plan.Document
 	doc := Document{1, "ReviewDocument", plan.Producer, plan.Compatibility, plan.Document, nil}
@@ -281,7 +390,6 @@ func (b *BundleStore) SavePlanContext(ctx context.Context, plan Plan) error {
 		doc.Task = plan.Prepared.Batches[0].Input.Task
 	}
 	var document runstore.ContentRef
-	var err error
 	if existing, ok := b.Manifest.Entries["document"]; ok {
 		original, e := b.SharedDocumentContext(ctx)
 		if e != nil {
@@ -321,7 +429,7 @@ func (b *BundleStore) SavePlanContext(ctx context.Context, plan Plan) error {
 		return err
 	}
 	p := BundlePlan{2, "ReviewPlan", plan.Producer, plan.Compatibility, plan.RunID, plan.PassID, document, plan.Route,
-		BundlePreparedPlan{plan.Prepared.Version, plan.Prepared.Purpose, plan.Prepared.GraphSha256, []runstore.ContentRef{}, plan.Prepared.Limitations, plan.Prepared.IsComplete, plan.Prepared.GraphPreflight, plan.Prepared.SplitReason}, plan.DeadlineSeconds}
+		BundlePreparedPlan{plan.Prepared.Version, plan.Prepared.Purpose, plan.Prepared.GraphSha256, []runstore.ContentRef{}, plan.Prepared.Limitations, plan.Prepared.IsComplete, plan.Prepared.GraphPreflight, plan.Prepared.SplitReason}, plan.DeadlineSeconds, staticRef}
 	for _, batch := range plan.Prepared.Batches {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -411,6 +519,7 @@ func (b *BundleStore) LoadPlanContext(ctx context.Context) (Plan, error) {
 		return plan, errors.New("saved shared document belongs to a different source")
 	}
 	b.document = document.Document
+	var stage *StaticStage
 	if _, ok := b.Manifest.Entries["snapshot"]; ok {
 		snapshot, err := b.SnapshotContext(ctx)
 		if err != nil {
@@ -419,6 +528,19 @@ func (b *BundleStore) LoadPlanContext(ctx context.Context) (Plan, error) {
 		if snapshot.Snapshot.BaseSha != b.Manifest.BaseSha || snapshot.Snapshot.StartSha != b.Manifest.StartSha || snapshot.Snapshot.HeadSha != b.Manifest.HeadSha || snapshot.Snapshot.ManifestSha256 != document.Document.ManifestSha256 {
 			return plan, errors.New("shared document does not match its source snapshot")
 		}
+		stage, err = b.staticStageForSource(ctx, snapshot.Snapshot)
+		if err != nil {
+			return plan, err
+		}
+	} else if b.hasStaticStage() {
+		return plan, errors.New("saved static decision has no source snapshot")
+	}
+	if stage != nil {
+		if !stage.AIAllowed() || b.Manifest.AIInvocationSHA256 == "" || stored.StaticRef == nil || !sameBundleRef(*stored.StaticRef, b.Manifest.Entries["static"]) {
+			return plan, errors.New("saved plan does not match its static decision")
+		}
+	} else if stored.StaticRef != nil {
+		return plan, errors.New("saved plan has no matching static artifact")
 	}
 	prepared := review.PreparedPlan{Version: stored.Prepared.Version, Purpose: stored.Prepared.Purpose, GraphSha256: stored.Prepared.GraphSha256, Limitations: stored.Prepared.Limitations, IsComplete: stored.Prepared.IsComplete, GraphPreflight: stored.Prepared.GraphPreflight, SplitReason: stored.Prepared.SplitReason, Batches: []review.PreparedBatch{}}
 	for _, ref := range stored.Prepared.Batches {
@@ -428,7 +550,8 @@ func (b *BundleStore) LoadPlanContext(ctx context.Context) (Plan, error) {
 		}
 		prepared.Batches = append(prepared.Batches, batch)
 	}
-	plan = Plan{SchemaVersion: 1, Kind: "ReviewPlan", Producer: stored.Producer, Compatibility: stored.Compatibility, RunID: stored.RunID, PassID: stored.PassID, Document: b.document, Route: stored.Route, Prepared: prepared, DeadlineSeconds: stored.DeadlineSeconds, bundle: b}
+	plan = Plan{Kind: "ReviewPlan", Producer: stored.Producer, Compatibility: stored.Compatibility, RunID: stored.RunID, PassID: stored.PassID, Document: b.document, Route: stored.Route, Prepared: prepared, DeadlineSeconds: stored.DeadlineSeconds, bundle: b}
+	plan.AttachStaticStage(stage)
 	return plan, plan.ValidateContext(ctx)
 }
 

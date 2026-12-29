@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"time"
 
@@ -54,7 +55,7 @@ type networkResult struct {
 
 type model struct {
 	ctx                                      context.Context
-	path, revision                           string
+	path, revision, cwd                      string
 	cfg                                      config.Config
 	dirty, loadFailed, interrupted           bool
 	screen, returnScreen                     screen
@@ -79,7 +80,8 @@ type model struct {
 }
 
 func newModel(ctx context.Context, path string) *model {
-	m := &model{ctx: ctx, path: path, width: 80, height: 24, viewer: viewport.New(), spin: spinner.New(), query: textinput.New()}
+	cwd, _ := os.Getwd()
+	m := &model{ctx: ctx, path: path, cwd: cwd, width: 80, height: 24, viewer: viewport.New(), spin: spinner.New(), query: textinput.New()}
 	m.spin.Spinner = spinner.Dot
 	m.query.Prompt = "Search: "
 	m.query.CharLimit = 256

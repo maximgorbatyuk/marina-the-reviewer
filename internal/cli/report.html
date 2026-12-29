@@ -132,7 +132,7 @@
       <p class="repository">{{.Repository}}</p>
       <div class="heading">
         <h1>Review report</h1>
-        {{if eq .Status "complete"}}<span class="badge complete">Complete</span>{{else}}<span class="badge partial">Partial</span>{{end}}
+        {{if eq .Status "complete"}}<span class="badge complete">Complete</span>{{else if eq .Status "partial"}}<span class="badge partial">Partial</span>{{else}}<span class="badge partial">{{.Status}}</span>{{end}}
       </div>
       <div class="metadata">
         <span>Base <code title="{{.Base}}">{{printf "%.12s" .Base}}</code> → Head <code title="{{.Head}}">{{printf "%.12s" .Head}}</code></span>
@@ -153,8 +153,30 @@
       {{else}}<p class="empty">No changed files.</p>{{end}}
     </nav>
     <main aria-label="Code review">
+      {{if .Static}}
+      <section class="review-notes" aria-labelledby="static-checks">
+        <h2 id="static-checks">Static analysis</h2>
+        <p>{{.Static.CheckedFiles}} checked {{if eq .Static.CheckedFiles 1}}file{{else}}files{{end}} · {{.Static.Status}}{{if .Static.Reason}} · {{.Static.Reason}}{{end}}</p>
+        {{if .Static.AINote}}<p>{{.Static.AINote}}</p>{{end}}
+        {{range .Static.Groups}}
+        <h3><code>{{.Path}}</code>{{if .Symbol}} · <code>{{.Symbol}}</code>{{end}}</h3>
+        <ul>
+          {{range .Findings}}
+          <li><strong>{{.Severity}}</strong> <code>{{.Rule}}</code> · line {{.Line}} · {{.Message}}{{if .Measurement}} · {{.Measurement}}{{end}}</li>
+          {{end}}
+        </ul>
+        {{else}}<p class="empty">No static findings.</p>{{end}}
+        {{if .Static.Limitations}}
+        <details{{if eq .Static.Status "partial"}} open{{end}}>
+          <summary>Static coverage ({{len .Static.Limitations}})</summary>
+          <ul>{{range .Static.Limitations}}<li><code>{{.Path}}</code> · {{.Reason}}</li>{{end}}</ul>
+        </details>
+        {{end}}
+      </section>
+      {{end}}
+      {{if .HasAI}}
       <section class="review-notes comment-index" aria-labelledby="comment-list">
-        <h2 id="comment-list" lang="ru">Комментарии ({{.CommentCount}})</h2>
+        <h2 id="comment-list" lang="ru">{{if .Static}}AI · {{end}}Комментарии ({{.CommentCount}})</h2>
         {{if .Findings}}
         <h3 lang="ru">Замечания ({{len .Findings}})</h3>
         {{template "comment-links" .Findings}}
@@ -164,6 +186,7 @@
         {{template "comment-links" .Strengths}}
         {{end}}
       </section>
+      {{end}}
       {{if .Limitations}}
       <details class="review-notes"{{if eq .Status "partial"}} open{{end}}>
         <summary>Review limitations ({{len .Limitations}})</summary>
@@ -202,7 +225,7 @@
         {{else}}<p class="empty">No textual diff.</p>{{end}}
       </details>
       {{end}}
-      {{template "review-details" .Details}}
+      {{if .HasAI}}{{template "review-details" .Details}}{{end}}
     </main>
   </div>
   <footer class="report-footer">

@@ -35,6 +35,7 @@ type ExecutionArchive struct {
 	Result         Result           `json:"result"`
 	Works          []ArchiveWork    `json:"works"`
 	Attempts       []ArchiveAttempt `json:"attempts"`
+	Static         *StaticStage     `json:"static,omitempty"`
 }
 
 // ArchiveWork preserves the state of each work item so archive readers can explain incomplete runs.
@@ -143,7 +144,7 @@ func ExportArchive(directory string) (ExecutionArchive, error) {
 		Compatibility: Contract(), RunID: plan.RunID, PassID: plan.PassID, PlanHash: planHash, PlanFileSha256: review.Hash(string(raw)),
 		BaseSha: plan.Document.BaseSha, StartSha: plan.Document.StartSha, HeadSha: plan.Document.HeadSha,
 		Status: finish(plan, saved).Status, StartedAt: saved.StartedAt, Result: finish(plan, saved),
-		Works: []ArchiveWork{}, Attempts: append([]ArchiveAttempt{}, saved.ArchiveAttempts...)}
+		Works: []ArchiveWork{}, Attempts: append([]ArchiveAttempt{}, saved.ArchiveAttempts...), Static: plan.Static}
 	for _, item := range saved.Works {
 		archive.Works = append(archive.Works, ArchiveWork{WorkID: item.ID, ParentWorkID: item.ParentID, Role: item.Role,
 			Prepared: item.Prepared, Result: item.Result, Failure: item.Failure, Superseded: item.Superseded, InFlight: item.InFlight})

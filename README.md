@@ -193,7 +193,11 @@ marinadoreview review --repo . --base origin/dev --head HEAD \
 
 `--base` identifies the target tip. The CLI compares its merge-base with the pinned head and retains both comparison base and target tip. Update local refs before review if needed; no fetch runs automatically.
 
-Add `--with-ui` to `review` to save a static HTML report with the changed files, unified diff, and validated AI comments. A complete or partial review writes `tmp/<unix-timestamp>_<random-number>_marinadoreview_report.html` under the directory where you started the command. The CLI prints the absolute path to stderr and opens the file in your default browser. You can reopen it offline from that path. If the browser cannot start, the HTML file is still available. The CLI creates HTML reports only when `--with-ui` is set.
+Native `review` defaults to `--mode all`. It checks the pinned source locally before asking the AI provider and writes `CombinedReviewResult` with a `static` report and the available `ai` result. `--mode static` runs offline and returns `StaticReviewResult`. Use `--mode ai` for the standalone `ReviewResult` format. `--format marina-v3` defaults to `ai`.
+
+New static passes read `.marinadoreview/config.toml` in the working directory. `review --help` prints an example with built-in settings. `--stop-before-ai-on warning` stops an `all` review before provider setup when a local finding reaches that severity. `--fail-on` checks the final findings after execution.
+
+Add `--with-ui` to `review` to save an HTML report with the unified diff and the available static and validated AI findings. The CLI writes `tmp/<unix-timestamp>_<random-number>_marinadoreview_report.html` under the directory where you started the command, prints the absolute path to stderr, and opens the file in your default browser. You can reopen it offline from that path. If the browser cannot start, the HTML file is still available.
 
 Expand **Review details** below the diff to see the redacted system prompt, total review time, and the model, elapsed time, and available token counts for each request. The report includes retries and fallback requests and marks token totals as partial when counts are missing.
 
@@ -214,6 +218,8 @@ marinadoreview run --input plan.json --run-dir ./review-run/my-change --output r
 ```
 
 Repeat the last command with the same plan and directory to reuse completed results. The private journal records actual provider/model/role, request hashes, attempts, usage, lineage and model outputs. API keys are excluded from plans, journals, results and events. A plan has a one-hour total execution deadline, including resume, plus a timeout for each request.
+
+Use `plan --mode all --input snapshot.json` to save the static report and its decision in a native plan alongside the AI batches. Later `run` calls use the saved decision and policy. The default `plan` command continues to create AI plans.
 
 Source, prompt, routing and budgets are fixed in a plan. Use `plan --input plan.json ...` to change them. `run` accepts credential overrides but rejects provider/model/routing/prompt/budget overrides. Changing the endpoint does not implicitly reuse its old token.
 

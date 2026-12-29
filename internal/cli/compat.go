@@ -68,7 +68,13 @@ func exportNative(raw json.RawMessage, batchIndex int) (any, error) {
 		Kind          string               `json:"kind"`
 		Compatibility engine.Compatibility `json:"compatibility"`
 	}
-	if json.Unmarshal(raw, &header) != nil || header.SchemaVersion != 1 || header.Compatibility != engine.Contract() {
+	if json.Unmarshal(raw, &header) != nil || header.Compatibility != engine.Contract() {
+		return nil, errors.New("unsupported native document")
+	}
+	if header.Kind == "ReviewPlan" && header.SchemaVersion == engine.StaticPlanVersion {
+		return nil, errors.New("a plan with static analysis requires the native format")
+	}
+	if header.SchemaVersion != 1 {
 		return nil, errors.New("unsupported native document")
 	}
 	switch header.Kind {
@@ -76,6 +82,9 @@ func exportNative(raw json.RawMessage, batchIndex int) (any, error) {
 		var p engine.Plan
 		if json.Unmarshal(raw, &p) != nil {
 			return nil, errors.New("invalid native plan")
+		}
+		if p.Static != nil {
+			return nil, errors.New("a plan with static analysis requires the native format")
 		}
 		if e := p.Validate(); e != nil {
 			return nil, e

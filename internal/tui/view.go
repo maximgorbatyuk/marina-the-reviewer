@@ -56,6 +56,7 @@ func (m *model) View() tea.View {
 	lines := m.heading(m.screen == homeScreen)
 	foot := ""
 	focus := -1
+	reviewScreen := false
 	var body []string
 	switch m.screen {
 	case homeScreen:
@@ -145,6 +146,7 @@ func (m *model) View() tea.View {
 		body = strings.Split(m.usage.viewport.View(), "\n")
 		foot = "←/→ period  ↑/↓ scroll  r refresh  Esc back  ? help"
 	case reviewHeadScreen, reviewBaseScreen, reviewConfirmScreen, reviewRunningScreen, reviewReportScreen:
+		reviewScreen = true
 		var title string
 		title, body, focus, foot = m.reviewView()
 		lines = append(lines, cyan.Render(title), "")
@@ -174,7 +176,7 @@ func (m *model) View() tea.View {
 	if m.screen == usageScreen {
 		notice = ""
 	}
-	if m.loadFailed && m.screen != usageScreen {
+	if m.loadFailed && m.screen != usageScreen && !reviewScreen {
 		notice = "Config unavailable. " + notice
 	}
 	available := max(1, m.height-len(lines)-3)
@@ -284,8 +286,10 @@ Connection test
 
 Interactive review
   Start in a Git repository and select Interactive review.
-  Select head and base, then confirm the saved provider route.
-  Enter sends the selected source to the configured provider.
+  Select head and base. Left/Right changes the review mode.
+  Static + AI runs local checks before sending source to the provider.
+  Static only runs locally. AI only sends source to the saved provider.
+  Local rules are read from .marinadoreview/config.toml in the starting directory.
   Esc cancels. Ctrl+C cancels and exits.
   Press t to toggle model reasoning when streaming provides it.
   Arrows, PgUp/PgDn and Home/End scroll the report.

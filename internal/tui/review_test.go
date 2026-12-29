@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -60,18 +59,7 @@ func TestInteractiveReviewRunsOnConfirmedCommits(t *testing.T) {
 	repo := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
-		options := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}
-		cmd := exec.CommandContext(t.Context(), "git", append(options, args...)...)
-		cmd.Dir = repo
-		for _, value := range os.Environ() {
-			if !strings.HasPrefix(value, "GIT_") {
-				cmd.Env = append(cmd.Env, value)
-			}
-		}
-		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
+		reviewTestGit(t, repo, args...)
 	}
 	commit := func(value string) {
 		t.Helper()

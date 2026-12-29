@@ -75,6 +75,8 @@ func shape(t reflect.Type) map[string]any {
 func main() {
 	types := map[string]reflect.Type{"review-execution-archive": reflect.TypeFor[engine.ExecutionArchive](), "review-document": reflect.TypeFor[engine.Document](), "review-snapshot": reflect.TypeFor[engine.Snapshot](), "review-plan": reflect.TypeFor[engine.Plan](), "review-result": reflect.TypeFor[engine.Result](), "config": reflect.TypeFor[config.Config](), "marina-prepared-batch-v3": reflect.TypeFor[review.PreparedBatch](), "marina-batch-result-v3": reflect.TypeFor[review.BatchResult](), "review-artifact-bundle-v2": reflect.TypeFor[engine.ArtifactBundle](), "review-plan-v2": reflect.TypeFor[engine.BundlePlan](), "review-prepared-batch-v2": reflect.TypeFor[engine.BundlePreparedBatch](), "review-execution-archive-v2": reflect.TypeFor[engine.BundleArchive](), "review-content-reference": reflect.TypeFor[runstore.ContentRef]()}
 	types["static-review-result"] = reflect.TypeFor[staticanalysis.Result]()
+	types["combined-review-result"] = reflect.TypeFor[engine.CombinedResult]()
+	types["static-bundle-archive-v2"] = reflect.TypeFor[engine.StaticBundleArchive]()
 	for name, t := range types {
 		schema := shape(t)
 		if name == "config" {
@@ -86,11 +88,19 @@ func main() {
 		schema["title"] = name
 		if properties, ok := schema["properties"].(map[string]any); ok {
 			if _, has := properties["schemaVersion"]; has {
-				version := 1
-				if strings.HasSuffix(name, "-v2") {
-					version = 2
+				switch {
+				case name == "review-plan":
+					properties["schemaVersion"] = map[string]any{"enum": []int{engine.AIPlanVersion, engine.StaticPlanVersion}}
+					properties["static"] = shape(reflect.TypeFor[engine.StaticStage]())
+					schema["if"] = map[string]any{"properties": map[string]any{"schemaVersion": map[string]any{"const": engine.StaticPlanVersion}}}
+					requiresStatic := map[string]any{"required": []string{"static"}}
+					schema["then"] = requiresStatic
+					schema["else"] = map[string]any{"not": requiresStatic}
+				case strings.HasSuffix(name, "-v2"):
+					properties["schemaVersion"] = map[string]any{"const": 2}
+				default:
+					properties["schemaVersion"] = map[string]any{"const": 1}
 				}
-				properties["schemaVersion"] = map[string]any{"const": version}
 			}
 		}
 		data, err := json.MarshalIndent(schema, "", "  ")

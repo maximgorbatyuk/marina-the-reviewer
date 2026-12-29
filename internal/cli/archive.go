@@ -47,12 +47,33 @@ func validateArchivePaths(command string, a arguments) error {
 			if err != nil {
 				return err
 			}
-			if path == other {
+			if archivePathsAlias(path, other) {
 				return errors.New("execution archive requires a separate output file")
 			}
 		}
 	}
 	return nil
+}
+
+func archivePathsAlias(left, right string) bool {
+	if left == right {
+		return true
+	}
+	leftParent, leftInfo := existingArchiveParent(left)
+	_, rightInfo := existingArchiveParent(right)
+	return leftInfo != nil && rightInfo != nil && os.SameFile(leftInfo, rightInfo) && volumePathsAlias(leftParent, left, right)
+}
+
+func existingArchiveParent(path string) (string, os.FileInfo) {
+	for path = filepath.Dir(path); ; path = filepath.Dir(path) {
+		info, err := os.Stat(path)
+		if err == nil && info.IsDir() {
+			return path, info
+		}
+		if !errors.Is(err, os.ErrNotExist) || path == filepath.Dir(path) {
+			return "", nil
+		}
+	}
 }
 
 func physicalArchivePath(path string) (string, error) {
