@@ -9,6 +9,8 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
+const maxAnalyzerFindingsPerFile = 4096
+
 // Status distinguishes completed analysis from gaps in coverage.
 type Status string
 
@@ -35,23 +37,26 @@ type Threshold struct {
 
 // Finding records a change in Head and the available measurements behind it.
 type Finding struct {
-	Source    string     `json:"source"`
-	RuleID    RuleID     `json:"ruleId"`
-	Language  Language   `json:"language"`
-	Severity  Severity   `json:"severity"`
-	Path      string     `json:"path"`
-	Range     Range      `json:"range"`
-	Message   string     `json:"message"`
-	Base      *int       `json:"base,omitempty"`
-	Head      *int       `json:"head,omitempty"`
-	Delta     *int       `json:"delta,omitempty"`
-	Threshold *Threshold `json:"threshold,omitempty"`
+	Source        string     `json:"source"`
+	RuleID        RuleID     `json:"ruleId"`
+	Language      Language   `json:"language"`
+	Severity      Severity   `json:"severity"`
+	Path          string     `json:"path"`
+	DeclaringType string     `json:"declaringType,omitempty"`
+	Symbol        string     `json:"symbol,omitempty"`
+	Range         Range      `json:"range"`
+	Message       string     `json:"message"`
+	Base          *int       `json:"base,omitempty"`
+	Head          *int       `json:"head,omitempty"`
+	Delta         *int       `json:"delta,omitempty"`
+	Threshold     *Threshold `json:"threshold,omitempty"`
 }
 
 // RuleCoverage distinguishes a clear check from a rule that was disabled or limited.
 type RuleCoverage struct {
 	RuleID RuleID `json:"ruleId"`
 	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // FileCoverage records why a changed file could not be fully checked.
@@ -112,6 +117,18 @@ type selectedFile struct {
 	coverage FileCoverage
 }
 
+// RulesForLanguage lists checks that an invocation can currently perform for a language.
+func RulesForLanguage(language Language) []RuleID {
+	if !IsSupportedLanguage(language) {
+		return nil
+	}
+	ids := formattingRuleIDs()
+	if language == Go {
+		ids = append(ids, goMetricRuleIDs()...)
+	}
+	return ids
+}
+
 // Select validates the snapshot before it can influence configuration or rule selection.
 func Select(ctx context.Context, snapshot review.Snapshot) (Selection, error) {
 	if err := review.ValidateSnapshotContext(ctx, snapshot); err != nil {
@@ -169,6 +186,13 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 		result.Policy, result.PolicySha256 = &policy, policy.Hash()
 		result.Analyzers = append(result.Analyzers, "text-formatting/v1")
 	}
+	goFiles, err := s.analyzeGo(ctx, policy)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(goFiles) > 0 {
+		result.Analyzers = append(result.Analyzers, "go-ast/v1")
+	}
 	unsupported := 0
 	for _, selection := range s.files {
 		if err := ctx.Err(); err != nil {
@@ -185,26 +209,29 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 			if err != nil {
 				return Result{}, err
 			}
+			textReason := ""
 			if !complete {
-				coverage.Status, coverage.Reason = "limited", "limited_text_comparison"
+				textReason = "limited_text_comparison"
 			}
+			goFile := goFiles[coverage.Path]
+			findings = append(findings, goFile.findings...)
 			violations := map[RuleID]bool{}
 			for _, finding := range findings {
 				finding.Path, finding.Source, finding.Language = coverage.Path, "static", coverage.Language
 				result.Findings = append(result.Findings, finding)
 				violations[finding.RuleID] = true
 			}
-			for _, id := range RuleIDs() {
-				status := "passed"
-				switch {
-				case !policy.Rule(coverage.Language, id).Enabled:
-					status = "disabled"
-				case violations[id]:
-					status = "violation"
-				case !complete:
-					status = "limited"
+			for _, id := range formattingRuleIDs() {
+				coverage.addRule(id, policy, violations[id], textReason)
+			}
+			if coverage.Language == Go {
+				for _, id := range goMetricRuleIDs() {
+					reason := goFile.symbolReason
+					if id == MaxFileLines {
+						reason = goFile.fileReason
+					}
+					coverage.addRule(id, policy, violations[id], reason)
 				}
-				coverage.Rules = append(coverage.Rules, RuleCoverage{id, status})
 			}
 		}
 		if coverage.Status == "limited" {
@@ -233,4 +260,23 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 			cmp.Compare(a.Range.EndLine, b.Range.EndLine), cmp.Compare(a.Range.EndColumn, b.Range.EndColumn))
 	})
 	return result, ctx.Err()
+}
+
+func (file *FileCoverage) addRule(id RuleID, policy Policy, violation bool, reason string) {
+	rule := RuleCoverage{RuleID: id, Status: "passed", Reason: reason}
+	switch {
+	case !policy.Rule(file.Language, id).Enabled:
+		rule.Status, rule.Reason = "disabled", ""
+	case violation:
+		rule.Status = "violation"
+	case reason != "":
+		rule.Status = "limited"
+	}
+	if rule.Reason != "" {
+		file.Status = "limited"
+		if file.Reason == "" {
+			file.Reason = rule.Reason
+		}
+	}
+	file.Rules = append(file.Rules, rule)
 }

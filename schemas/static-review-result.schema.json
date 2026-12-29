@@ -34,6 +34,9 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "reason": {
+                  "type": "string"
+                },
                 "ruleId": {
                   "type": "string"
                 },
@@ -80,6 +83,9 @@
                 "type": "null"
               }
             ]
+          },
+          "declaringType": {
+            "type": "string"
           },
           "delta": {
             "anyOf": [
@@ -141,6 +147,9 @@
             "type": "string"
           },
           "source": {
+            "type": "string"
+          },
+          "symbol": {
             "type": "string"
           },
           "threshold": {

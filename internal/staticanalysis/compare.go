@@ -334,14 +334,14 @@ func (edits *textEdits) lineFindings(ctx context.Context, policy Policy, languag
 			spaces = spaces && old.trailing == 0
 		}
 		if long {
-			if len(findings) == maxTextFindings {
+			if len(findings) == maxAnalyzerFindingsPerFile {
 				return findings, false
 			}
 			pos := textLineRange(index+1, maxLength.Threshold+1, line.width+1)
-			findings = append(findings, measuredTextFinding(MaxLineLength, maxLength, pos, "Line exceeds the maximum length", line.width, previousWidth))
+			findings = append(findings, measuredFinding(MaxLineLength, maxLength, pos, "Line exceeds the maximum length", line.width, previousWidth))
 		}
 		if spaces {
-			if len(findings) == maxTextFindings {
+			if len(findings) == maxAnalyzerFindingsPerFile {
 				return findings, false
 			}
 			pos := textLineRange(index+1, line.width-line.trailing+1, line.width+1)
@@ -376,7 +376,7 @@ func (edits *textEdits) blankRunFindings(ctx context.Context, rule RuleSettings,
 			complete = false
 			continue
 		}
-		if len(findings) == maxTextFindings {
+		if len(findings) == maxAnalyzerFindingsPerFile {
 			return findings, false
 		}
 		var measuredBase *int
@@ -387,7 +387,7 @@ func (edits *textEdits) blankRunFindings(ctx context.Context, rule RuleSettings,
 			StartLine: run.start + rule.Threshold + 1, StartColumn: 1,
 			EndLine: run.end, EndColumn: edits.after[run.end-1].width + 1,
 		}
-		findings = append(findings, measuredTextFinding(MaxConsecutiveBlankLines, rule, pos,
+		findings = append(findings, measuredFinding(MaxConsecutiveBlankLines, rule, pos,
 			"Blank line run exceeds the maximum length", length, measuredBase))
 	}
 	return findings, complete

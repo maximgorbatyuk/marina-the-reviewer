@@ -40,8 +40,13 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	command := args[0]
 	rest := args[1:]
 	if command == "capabilities" {
+		languages := staticanalysis.SupportedLanguages()
+		byLanguage := make(map[staticanalysis.Language][]staticanalysis.RuleID, len(languages))
+		for _, language := range languages {
+			byLanguage[language] = staticanalysis.RulesForLanguage(language)
+		}
 		return outputValue(map[string]any{"tool": "marina-the-reviewer", "command": "marinadoreview", "schemaVersion": 1, "protocolVersion": 3, "validationPolicyVersion": 2, "baselineCommit": engine.Baseline, "executionArchiveVersion": engine.ExecutionArchiveVersion, "reviewArtifactBundleVersion": engine.ReviewArtifactBundleVersion, "reviewResumeVersion": 1, "requestTimeoutOverrideVersion": 1, "providerIdentityVersion": 1, "backends": []string{"openai-compatible", "anthropic"}, "primaryFallback": true, "javaSemanticAnalysis": true, "goAstAnalysis": true, "goDependencyContext": true, "sourceSelectionVersion": review.CurrentSelectionVersion, "nonJavaFallback": true, "resume": true,
-			"staticAnalysis": map[string]any{"modes": []string{"ai", "static"}, "languages": staticanalysis.SupportedLanguages(), "rules": staticanalysis.RuleIDs()},
+			"staticAnalysis": map[string]any{"modes": []string{"ai", "static"}, "languages": languages, "rules": staticanalysis.RuleIDs(), "rulesByLanguage": byLanguage},
 		}, "-", out, errOut)
 	}
 	if command == "config" {
@@ -480,7 +485,7 @@ func parseArguments(command string, args []string, errOut io.Writer) (arguments,
 	f.StringVar(&a.runDir, "run-dir", "", "private resume directory")
 	f.StringVar(&a.artifactsDir, "artifacts-dir", "", "private version 2 artifact bundle and resume directory")
 	if command == "review" {
-		f.StringVar(&a.mode, "mode", "", "ai (default) or static (local formatting checks)")
+		f.StringVar(&a.mode, "mode", "", "ai (default) or static (local static analysis)")
 		f.BoolVar(&a.withUI, "with-ui", false, "save a static HTML report in ./tmp and open it in the default browser")
 		f.Usage = func() {
 			_, _ = fmt.Fprintln(errOut, "Usage of review:")

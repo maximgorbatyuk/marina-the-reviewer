@@ -46,6 +46,11 @@ func runStaticTestCLI(t *testing.T, cwd string, args ...string) (int, []byte, st
 
 func staticTestRepository(t *testing.T, sources map[string]string) string {
 	t.Helper()
+	return staticTestRepositoryPair(t, nil, sources)
+}
+
+func staticTestRepositoryPair(t *testing.T, before, after map[string]string) string {
+	t.Helper()
 	repo := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
@@ -62,15 +67,19 @@ func staticTestRepository(t *testing.T, sources map[string]string) string {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	git("init", "-q")
-	git("commit", "-qm", "base", "--allow-empty")
-	for path, source := range sources {
-		if err := os.WriteFile(filepath.Join(repo, path), []byte(source), 0600); err != nil {
-			t.Fatal(err)
+	commit := func(name string, sources map[string]string) {
+		t.Helper()
+		for path, source := range sources {
+			if err := os.WriteFile(filepath.Join(repo, path), []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
+		git("add", "--all")
+		git("commit", "-qm", name, "--allow-empty")
 	}
-	git("add", "--all")
-	git("commit", "-qm", "head")
+	git("init", "-q")
+	commit("base", before)
+	commit("head", after)
 	return repo
 }
 

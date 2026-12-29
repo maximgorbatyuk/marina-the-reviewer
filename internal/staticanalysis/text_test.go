@@ -91,7 +91,7 @@ func TestStaticTextBudgets(t *testing.T) {
 		findings   int
 	}{
 		{"lines", strings.Repeat("\n", maxTextLines+1), 0},
-		{"findings", strings.Repeat("x \n", maxTextFindings+1), maxTextFindings},
+		{"findings", strings.Repeat("x \n", maxAnalyzerFindingsPerFile+1), maxAnalyzerFindingsPerFile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, complete, err := compareText(t.Context(), nil, tc.head, DefaultPolicy(), Language("rust"), nil)

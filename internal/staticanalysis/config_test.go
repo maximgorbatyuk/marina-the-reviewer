@@ -175,14 +175,20 @@ func TestStaticConfigExample(t *testing.T) {
 	if !reflect.DeepEqual(loadTestPolicy(t, uncommented.String()), DefaultPolicy()) {
 		t.Fatal("uncommented settings disagree with the defaults")
 	}
+	defaults := DefaultPolicy()
 	for _, rule := range RuleIDs() {
 		key := strings.ToLower(string(rule))
+		severity := defaults.Rule(Go, rule).Severity
 		if !strings.Contains(example, "# enabled."+key+" = true") ||
-			!strings.Contains(example, "# severity."+key+" = \"info\"") {
+			!strings.Contains(example, fmt.Sprintf("# severity.%s = %q", key, severity)) {
 			t.Errorf("example is missing the default fields for %s", rule)
 		}
 	}
-	for key, value := range map[string]int{"max_line_length": 120, "max_consecutive_blank_lines": 2} {
+	for key, value := range map[string]int{
+		"max_line_length": 120, "max_consecutive_blank_lines": 2,
+		"max_file_lines": 500, "max_function_lines": 60, "max_cyclomatic_complexity": 15,
+		"max_nesting_depth": 3, "max_parameters": 5, "max_boolean_operators": 3,
+	} {
 		if !strings.Contains(example, fmt.Sprintf("# %s = %d", key, value)) {
 			t.Errorf("example is missing default %s", key)
 		}

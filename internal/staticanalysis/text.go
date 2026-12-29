@@ -5,10 +5,7 @@ import (
 	"strings"
 )
 
-const (
-	maxTextLines    = 1 << 18
-	maxTextFindings = 4096
-)
+const maxTextLines = 1 << 18
 
 type textLine struct {
 	value    string
@@ -66,7 +63,7 @@ func textLineRange(line, start, end int) Range {
 	return Range{StartLine: line, StartColumn: start, EndLine: line, EndColumn: end}
 }
 
-func measuredTextFinding(id RuleID, rule RuleSettings, pos Range, message string, head int, base *int) Finding {
+func measuredFinding(id RuleID, rule RuleSettings, pos Range, message string, head int, base *int) Finding {
 	finding := Finding{
 		RuleID: id, Severity: rule.Severity, Range: pos, Message: message,
 		Base: base, Head: &head, Threshold: &Threshold{Kind: UpperBound, Value: rule.Threshold},

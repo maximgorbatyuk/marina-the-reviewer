@@ -2,7 +2,9 @@ package staticanalysis
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -12,7 +14,7 @@ func TestStaticPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, language := range SupportedLanguages() {
-		for _, rule := range RuleIDs() {
+		for _, rule := range formattingRuleIDs() {
 			settings := defaults.Rule(language, rule)
 			if !settings.Enabled || settings.Severity != Info {
 				t.Errorf("%s/%s default: %+v", language, rule, settings)
@@ -62,6 +64,65 @@ enabled.max_line_length = true
 	if second.Rule(Go, MaxLineLength).Threshold != 24 || first.Rule(Go, MaxLineLength).Threshold != 75 ||
 		!reflect.DeepEqual(defaults, DefaultPolicy()) {
 		t.Fatal("independent policy loads affected each other")
+	}
+}
+
+func TestStaticGoMetricPolicy(t *testing.T) {
+	tests := []struct {
+		id        RuleID
+		threshold int
+	}{
+		{"MAX_FILE_LINES", 500},
+		{"MAX_FUNCTION_LINES", 60},
+		{"MAX_CYCLOMATIC_COMPLEXITY", 15},
+		{"MAX_NESTING_DEPTH", 3},
+		{"MAX_PARAMETERS", 5},
+		{"MAX_BOOLEAN_OPERATORS", 3},
+	}
+	var wantMetrics []RuleID
+	for _, test := range tests {
+		wantMetrics = append(wantMetrics, test.id)
+		t.Run(string(test.id), func(t *testing.T) {
+			defaults := DefaultPolicy()
+			want := RuleSettings{Enabled: true, Severity: Warning, Threshold: test.threshold}
+			if settings := defaults.Rule(Go, test.id); settings != want {
+				t.Errorf("default settings = %+v, want %+v", settings, want)
+			}
+			key := strings.ToLower(string(test.id))
+			definition, ok := ruleByKey(key)
+			if !ok || definition.id != test.id || definition.bound != UpperBound {
+				t.Fatalf("invalid registry entry for %s: %+v", key, definition)
+			}
+			configuration := fmt.Sprintf(`%[1]s = 0
+enabled.%[1]s = false
+[languages.go]
+%[1]s = 2147483647
+severity.%[1]s = "error"
+`, key)
+			policy := loadTestPolicy(t, configuration)
+			if err := policy.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			if got := policy.Rule(Go, test.id); got != (RuleSettings{Severity: Error, Threshold: 2147483647}) {
+				t.Errorf("Go settings = %+v", got)
+			}
+			if got := policy.Rule(Java, test.id); got != (RuleSettings{Severity: Warning, Threshold: 0}) {
+				t.Errorf("Java settings = %+v", got)
+			}
+			if got := DefaultPolicy().Rule(Go, test.id); got != want {
+				t.Errorf("loading a policy changed the default settings: %+v", got)
+			}
+			for _, invalid := range []string{"-1", "2147483648"} {
+				if _, err := parsePolicy([]byte(key + " = " + invalid)); err == nil {
+					t.Errorf("accepted out-of-range %s = %s", key, invalid)
+				}
+			}
+		})
+	}
+	wantFormatting := []RuleID{MaxLineLength, TrailingWhitespace, MaxConsecutiveBlankLines, MissingFinalNewline}
+	if !reflect.DeepEqual(goMetricRuleIDs(), wantMetrics) || !reflect.DeepEqual(formattingRuleIDs(), wantFormatting) ||
+		!reflect.DeepEqual(RuleIDs(), append(wantFormatting, wantMetrics...)) {
+		t.Fatal("rule scopes do not partition the registered rules in order")
 	}
 }
 

@@ -18,6 +18,12 @@ const (
 	TrailingWhitespace       RuleID = "TRAILING_WHITESPACE"
 	MaxConsecutiveBlankLines RuleID = "MAX_CONSECUTIVE_BLANK_LINES"
 	MissingFinalNewline      RuleID = "MISSING_FINAL_NEWLINE"
+	MaxFileLines             RuleID = "MAX_FILE_LINES"
+	MaxFunctionLines         RuleID = "MAX_FUNCTION_LINES"
+	MaxCyclomaticComplexity  RuleID = "MAX_CYCLOMATIC_COMPLEXITY"
+	MaxNestingDepth          RuleID = "MAX_NESTING_DEPTH"
+	MaxParameters            RuleID = "MAX_PARAMETERS"
+	MaxBooleanOperators      RuleID = "MAX_BOOLEAN_OPERATORS"
 )
 
 // Severity describes the configured importance of a finding.
@@ -52,8 +58,16 @@ type Policy struct {
 	Rules map[Language]map[RuleID]RuleSettings `json:"rules"`
 }
 
+type ruleGroup uint8
+
+const (
+	formattingRule ruleGroup = iota
+	goMetricRule
+)
+
 type ruleDefinition struct {
 	id           RuleID
+	group        ruleGroup
 	description  string
 	bound        Bound
 	minimum      int
@@ -64,15 +78,17 @@ type ruleDefinition struct {
 var ruleDefinitions = [...]ruleDefinition{
 	{
 		id:          MaxLineLength,
+		group:       formattingRule,
 		description: "Maximum physical line length in Unicode code points.",
 		bound:       UpperBound,
-		maximum:     maximumFormattingThreshold,
+		maximum:     maximumRuleThreshold,
 		defaultValue: RuleSettings{
 			Enabled: defaultFormattingEnabled, Severity: defaultFormattingSeverity, Threshold: defaultMaxLineLength,
 		},
 	},
 	{
 		id:          TrailingWhitespace,
+		group:       formattingRule,
 		description: "Spaces or tabs at the end of a line.",
 		defaultValue: RuleSettings{
 			Enabled: defaultFormattingEnabled, Severity: defaultFormattingSeverity,
@@ -80,18 +96,80 @@ var ruleDefinitions = [...]ruleDefinition{
 	},
 	{
 		id:          MaxConsecutiveBlankLines,
+		group:       formattingRule,
 		description: "Maximum consecutive empty or whitespace-only lines.",
 		bound:       UpperBound,
-		maximum:     maximumFormattingThreshold,
+		maximum:     maximumRuleThreshold,
 		defaultValue: RuleSettings{
 			Enabled: defaultFormattingEnabled, Severity: defaultFormattingSeverity, Threshold: defaultMaxConsecutiveBlankLines,
 		},
 	},
 	{
 		id:          MissingFinalNewline,
+		group:       formattingRule,
 		description: "Missing final LF or CRLF in a nonempty file.",
 		defaultValue: RuleSettings{
 			Enabled: defaultFormattingEnabled, Severity: defaultFormattingSeverity,
+		},
+	},
+	{
+		id:          MaxFileLines,
+		group:       goMetricRule,
+		description: "Maximum lines of code in a file.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxFileLines,
+		},
+	},
+	{
+		id:          MaxFunctionLines,
+		group:       goMetricRule,
+		description: "Maximum lines of code in a function.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxFunctionLines,
+		},
+	},
+	{
+		id:          MaxCyclomaticComplexity,
+		group:       goMetricRule,
+		description: "Maximum cyclomatic complexity of a function.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxCyclomaticComplexity,
+		},
+	},
+	{
+		id:          MaxNestingDepth,
+		group:       goMetricRule,
+		description: "Maximum nesting depth of control structures in a function.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxNestingDepth,
+		},
+	},
+	{
+		id:          MaxParameters,
+		group:       goMetricRule,
+		description: "Maximum input parameters of a function.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxParameters,
+		},
+	},
+	{
+		id:          MaxBooleanOperators,
+		group:       goMetricRule,
+		description: "Maximum boolean operators in one expression.",
+		bound:       UpperBound,
+		maximum:     maximumRuleThreshold,
+		defaultValue: RuleSettings{
+			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxBooleanOperators,
 		},
 	},
 }
@@ -114,6 +192,20 @@ func RuleIDs() []RuleID {
 	ids := make([]RuleID, 0, len(ruleDefinitions))
 	for _, rule := range ruleDefinitions {
 		ids = append(ids, rule.id)
+	}
+	return ids
+}
+
+func formattingRuleIDs() []RuleID { return ruleIDsInGroup(formattingRule) }
+
+func goMetricRuleIDs() []RuleID { return ruleIDsInGroup(goMetricRule) }
+
+func ruleIDsInGroup(group ruleGroup) []RuleID {
+	var ids []RuleID
+	for _, rule := range ruleDefinitions {
+		if rule.group == group {
+			ids = append(ids, rule.id)
+		}
 	}
 	return ids
 }

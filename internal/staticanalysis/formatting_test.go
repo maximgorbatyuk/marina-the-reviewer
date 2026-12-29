@@ -12,14 +12,15 @@ func TestStaticFormattingByLanguage(t *testing.T) {
 		t.Run(string(language), func(t *testing.T) {
 			policy := DefaultPolicy()
 			findings, complete, err := compareText(t.Context(), nil, bad, policy, language, nil)
-			if err != nil || !complete || len(findings) != len(RuleIDs()) {
+			formatting := formattingRuleIDs()
+			if err != nil || !complete || len(findings) != len(formatting) {
 				t.Fatalf("expected all formatting rules, got %+v, complete %t, error %v", findings, complete, err)
 			}
 			seen := map[RuleID]bool{}
 			for _, finding := range findings {
 				seen[finding.RuleID] = true
 			}
-			for _, id := range RuleIDs() {
+			for _, id := range formatting {
 				if !seen[id] {
 					t.Errorf("missing %s", id)
 				}
