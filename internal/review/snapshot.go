@@ -81,6 +81,7 @@ func ValidateSnapshotContext(ctx context.Context, s Snapshot) error {
 		if f.SkipReason != "" {
 			complete = false
 		}
+		var sourceLines [2]int
 		for i, source := range []*SourceSnapshot{f.Base, f.Head} {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -99,6 +100,9 @@ func ValidateSnapshotContext(ctx context.Context, s Snapshot) error {
 			if source.Path != expectedPath || source.CommitSha != expectedSHA || source.Revision != revision || source.Sha256 != sourceHash {
 				return fmt.Errorf("snapshot source identity or content hash does not match")
 			}
+			if len(f.ChangedLines) != 0 {
+				sourceLines[i] = sourceLineCount(source)
+			}
 		}
 		parsedHunks, parsedChanges := parseDiff(f.Diff)
 		if canonicalJSON(parsedHunks) != canonicalJSON(f.Hunks) || !slices.Equal(parsedChanges, f.ChangedLines) {
@@ -108,13 +112,10 @@ func ValidateSnapshotContext(ctx context.Context, s Snapshot) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			source := f.Base
-			if ch.Revision == Head {
-				source = f.Head
-			} else if ch.Revision != Base {
+			if ch.Revision != Base && ch.Revision != Head {
 				return fmt.Errorf("snapshot changed line has an invalid revision")
 			}
-			if source == nil || ch.Line < 1 || ch.Line > len(lines(source.Content)) {
+			if ch.Line < 1 || ch.Line > sourceLines[ch.Revision] {
 				return fmt.Errorf("snapshot changed line is outside its pinned source")
 			}
 		}

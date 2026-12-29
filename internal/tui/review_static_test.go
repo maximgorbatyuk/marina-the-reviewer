@@ -296,3 +296,28 @@ func TestStaticReportIncludesFileMetricsAndCoverage(t *testing.T) {
 		t.Fatal("findings from the same method appeared in separate groups")
 	}
 }
+
+func TestStaticTerminalReportEscapesSourceText(t *testing.T) {
+	var out strings.Builder
+	const color = "\x1b[31m"
+	const bidi = "\u202e"
+	writeStaticReviewReport(&out, staticanalysis.Result{
+		Status: staticanalysis.Partial,
+		Findings: []staticanalysis.Finding{{
+			Path: color + "fixture" + bidi + ".go", DeclaringType: "Service" + bidi,
+			Symbol: "Review", Severity: staticanalysis.Warning, RuleID: staticanalysis.DuplicateMethods,
+			Message: color + "The method repeats an earlier body." + bidi,
+			Related: []staticanalysis.RelatedLocation{{Path: color + "part.go", Range: staticanalysis.Range{StartLine: 2, StartColumn: 1}}},
+		}},
+		Coverage: []staticanalysis.FileCoverage{{Path: color + "coverage.go", Reason: "limited" + bidi}},
+	})
+	rendered := out.String()
+	if strings.ContainsRune(rendered, '\x1b') || strings.Contains(rendered, bidi) {
+		t.Fatal("static report emitted terminal-control text")
+	}
+	for _, expected := range []string{"fixture.go", "Service.Review", "The method repeats an earlier body.", "part.go:2:1", "coverage.go"} {
+		if !strings.Contains(rendered, expected) {
+			t.Errorf("terminal report is missing %q", expected)
+		}
+	}
+}

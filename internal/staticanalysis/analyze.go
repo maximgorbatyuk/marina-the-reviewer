@@ -193,9 +193,11 @@ func Select(ctx context.Context, snapshot review.Snapshot) (Selection, error) {
 	return selection, nil
 }
 
-// NeedsPolicy keeps an unsupported or empty diff independent of local settings.
+// NeedsPolicy allows path exclusions even when supported files cannot be read.
 func (s Selection) NeedsPolicy() bool {
-	return s.checked != 0
+	return slices.ContainsFunc(s.files, func(file selectedFile) bool {
+		return file.coverage.Status == "checked" || file.coverage.Status == "limited"
+	})
 }
 
 // Analyze applies the same resolved policy to both sides of each change.
@@ -213,7 +215,7 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 		BaseSha: s.snapshot.BaseSha, StartSha: s.snapshot.StartSha, HeadSha: s.snapshot.HeadSha, ManifestSha256: s.snapshot.ManifestSha256,
 		Analyzers: []string{}, Coverage: []FileCoverage{}, Findings: []Finding{}, CheckedFiles: s.checked,
 	}
-	if s.NeedsPolicy() {
+	if s.checked != 0 {
 		result.Policy, result.PolicySha256 = &policy, policy.Hash()
 		s.webCache = map[webSourceKey]sourceMetrics{}
 		result.Analyzers = append(result.Analyzers, "text-formatting/v1")
@@ -345,7 +347,7 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 		}
 		result.Coverage = append(result.Coverage, coverage)
 	}
-	if result.Status == Complete && !s.NeedsPolicy() {
+	if result.Status == Complete && s.checked == 0 {
 		result.Status = Skipped
 		switch {
 		case len(s.files) == 0:
