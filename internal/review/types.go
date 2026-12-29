@@ -45,18 +45,20 @@ type SourceSnapshot struct {
 
 // FileSnapshot keeps both sides of a change with explicit reasons for unavailable source.
 type FileSnapshot struct {
-	OldPath      string          `json:"oldPath"`
-	NewPath      string          `json:"newPath"`
-	Operation    string          `json:"operation"`
-	Base         *SourceSnapshot `json:"base"`
-	Head         *SourceSnapshot `json:"head"`
-	IsBinary     bool            `json:"isBinary"`
-	IsLFS        bool            `json:"isLfs"`
-	IsSubmodule  bool            `json:"isSubmodule"`
-	SkipReason   string          `json:"skipReason,omitempty"`
-	Diff         string          `json:"diff"`
-	Hunks        []Hunk          `json:"hunks"`
-	ChangedLines []ChangedLine   `json:"changedLines"`
+	OldPath       string          `json:"oldPath"`
+	NewPath       string          `json:"newPath"`
+	Operation     string          `json:"operation"`
+	Base          *SourceSnapshot `json:"base"`
+	Head          *SourceSnapshot `json:"head"`
+	IsBinary      bool            `json:"isBinary"`
+	IsLFS         bool            `json:"isLfs"`
+	IsSubmodule   bool            `json:"isSubmodule"`
+	BaseIsSymlink bool            `json:"baseIsSymlink,omitempty"`
+	HeadIsSymlink bool            `json:"headIsSymlink,omitempty"`
+	SkipReason    string          `json:"skipReason,omitempty"`
+	Diff          string          `json:"diff"`
+	Hunks         []Hunk          `json:"hunks"`
+	ChangedLines  []ChangedLine   `json:"changedLines"`
 }
 
 // Hunk retains the diff ranges needed to map changed lines to their source revisions.

@@ -16,10 +16,11 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/runstore"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/staticanalysis"
 )
 
 type arguments struct {
-	input, output, document, modelOutput, format                                  string
+	input, output, document, modelOutput, format, mode                            string
 	repo, base, start, head, baseSHA, startSHA, headSHA                           string
 	config, runDir, eventsFile, archiveOutput, systemPrompt, promptFile, taskFile string
 	profile, fallback, baseURL, model, apiKey, apiKeyEnv, apiKeyFile              string
@@ -39,7 +40,9 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	command := args[0]
 	rest := args[1:]
 	if command == "capabilities" {
-		return outputValue(map[string]any{"tool": "marina-the-reviewer", "command": "marinadoreview", "schemaVersion": 1, "protocolVersion": 3, "validationPolicyVersion": 2, "baselineCommit": engine.Baseline, "executionArchiveVersion": engine.ExecutionArchiveVersion, "reviewArtifactBundleVersion": engine.ReviewArtifactBundleVersion, "reviewResumeVersion": 1, "requestTimeoutOverrideVersion": 1, "providerIdentityVersion": 1, "backends": []string{"openai-compatible", "anthropic"}, "primaryFallback": true, "javaSemanticAnalysis": true, "goAstAnalysis": true, "goDependencyContext": true, "sourceSelectionVersion": review.CurrentSelectionVersion, "nonJavaFallback": true, "resume": true}, "-", out, errOut)
+		return outputValue(map[string]any{"tool": "marina-the-reviewer", "command": "marinadoreview", "schemaVersion": 1, "protocolVersion": 3, "validationPolicyVersion": 2, "baselineCommit": engine.Baseline, "executionArchiveVersion": engine.ExecutionArchiveVersion, "reviewArtifactBundleVersion": engine.ReviewArtifactBundleVersion, "reviewResumeVersion": 1, "requestTimeoutOverrideVersion": 1, "providerIdentityVersion": 1, "backends": []string{"openai-compatible", "anthropic"}, "primaryFallback": true, "javaSemanticAnalysis": true, "goAstAnalysis": true, "goDependencyContext": true, "sourceSelectionVersion": review.CurrentSelectionVersion, "nonJavaFallback": true, "resume": true,
+			"staticAnalysis": map[string]any{"modes": []string{"ai", "static"}, "languages": staticanalysis.SupportedLanguages(), "rules": staticanalysis.RuleIDs()},
+		}, "-", out, errOut)
 	}
 	if command == "config" {
 		if len(rest) == 0 || rest[0] != "init" {
@@ -93,6 +96,17 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 	if a.provider != "" && command != "plan" && command != "review" {
 		_, _ = fmt.Fprintln(errOut, "--provider requires plan or review")
+		return 2
+	}
+	var staticCWD string
+	if a.mode == "static" {
+		staticCWD, err = staticWorkingDirectory(a)
+		if err != nil {
+			_, _ = fmt.Fprintln(errOut, err)
+			return 2
+		}
+	} else if a.mode != "" && a.mode != "ai" {
+		_, _ = fmt.Fprintln(errOut, "--mode must be ai or static")
 		return 2
 	}
 	if a.artifactsDir != "" {
@@ -217,6 +231,9 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		snap, e := review.Prepare(ctx, opts)
 		if e != nil {
 			return fail(e, 5)
+		}
+		if a.mode == "static" {
+			return executeStatic(ctx, snap, staticCWD, a, out, errOut)
 		}
 		var task json.RawMessage
 		if a.taskFile != "" {
@@ -463,7 +480,14 @@ func parseArguments(command string, args []string, errOut io.Writer) (arguments,
 	f.StringVar(&a.runDir, "run-dir", "", "private resume directory")
 	f.StringVar(&a.artifactsDir, "artifacts-dir", "", "private version 2 artifact bundle and resume directory")
 	if command == "review" {
+		f.StringVar(&a.mode, "mode", "", "ai (default) or static (local formatting checks)")
 		f.BoolVar(&a.withUI, "with-ui", false, "save a static HTML report in ./tmp and open it in the default browser")
+		f.Usage = func() {
+			_, _ = fmt.Fprintln(errOut, "Usage of review:")
+			f.PrintDefaults()
+			_, _ = fmt.Fprintln(errOut, "\nStatic analysis reads .marinadoreview/config.toml from the working directory.\nExample config.toml:")
+			_, _ = fmt.Fprint(errOut, staticanalysis.ConfigExample())
+		}
 	}
 	f.StringVar(&a.exportDir, "export-dir", "", "new directory for a self-contained public bundle export")
 	f.Int64Var(&a.maxBundleUniqueBytes, "max-bundle-unique-bytes", runstore.MaximumBundleBytes, "maximum unique bundle bytes")

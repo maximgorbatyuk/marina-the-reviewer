@@ -14,6 +14,7 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/runstore"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/staticanalysis"
 )
 
 func shape(t reflect.Type) map[string]any {
@@ -73,6 +74,7 @@ func shape(t reflect.Type) map[string]any {
 
 func main() {
 	types := map[string]reflect.Type{"review-execution-archive": reflect.TypeFor[engine.ExecutionArchive](), "review-document": reflect.TypeFor[engine.Document](), "review-snapshot": reflect.TypeFor[engine.Snapshot](), "review-plan": reflect.TypeFor[engine.Plan](), "review-result": reflect.TypeFor[engine.Result](), "config": reflect.TypeFor[config.Config](), "marina-prepared-batch-v3": reflect.TypeFor[review.PreparedBatch](), "marina-batch-result-v3": reflect.TypeFor[review.BatchResult](), "review-artifact-bundle-v2": reflect.TypeFor[engine.ArtifactBundle](), "review-plan-v2": reflect.TypeFor[engine.BundlePlan](), "review-prepared-batch-v2": reflect.TypeFor[engine.BundlePreparedBatch](), "review-execution-archive-v2": reflect.TypeFor[engine.BundleArchive](), "review-content-reference": reflect.TypeFor[runstore.ContentRef]()}
+	types["static-review-result"] = reflect.TypeFor[staticanalysis.Result]()
 	for name, t := range types {
 		schema := shape(t)
 		if name == "config" {

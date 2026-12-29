@@ -1,0 +1,236 @@
+// Package staticanalysis checks source changes from pinned Git snapshots.
+package staticanalysis
+
+import (
+	"cmp"
+	"context"
+	"slices"
+
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
+)
+
+// Status distinguishes completed analysis from gaps in coverage.
+type Status string
+
+// A readable diff may contain no source that this analyzer supports.
+const (
+	Complete Status = "complete"
+	Partial  Status = "partial"
+	Skipped  Status = "skipped"
+)
+
+// Range uses one-based physical lines and character columns with an exclusive end.
+type Range struct {
+	StartLine   int `json:"startLine"`
+	StartColumn int `json:"startColumn"`
+	EndLine     int `json:"endLine"`
+	EndColumn   int `json:"endColumn"`
+}
+
+// Threshold keeps minimum and maximum comparisons distinct in reports.
+type Threshold struct {
+	Kind  Bound `json:"kind"`
+	Value int   `json:"value"`
+}
+
+// Finding records a change in Head and the available measurements behind it.
+type Finding struct {
+	Source    string     `json:"source"`
+	RuleID    RuleID     `json:"ruleId"`
+	Language  Language   `json:"language"`
+	Severity  Severity   `json:"severity"`
+	Path      string     `json:"path"`
+	Range     Range      `json:"range"`
+	Message   string     `json:"message"`
+	Base      *int       `json:"base,omitempty"`
+	Head      *int       `json:"head,omitempty"`
+	Delta     *int       `json:"delta,omitempty"`
+	Threshold *Threshold `json:"threshold,omitempty"`
+}
+
+// RuleCoverage distinguishes a clear check from a rule that was disabled or limited.
+type RuleCoverage struct {
+	RuleID RuleID `json:"ruleId"`
+	Status string `json:"status"`
+}
+
+// FileCoverage records why a changed file could not be fully checked.
+type FileCoverage struct {
+	Path     string         `json:"path"`
+	Language Language       `json:"language,omitempty"`
+	Status   string         `json:"status"`
+	Reason   string         `json:"reason,omitempty"`
+	Rules    []RuleCoverage `json:"rules,omitempty"`
+}
+
+// Result retains the source and policy identity needed to reproduce a static report.
+type Result struct {
+	SchemaVersion  int            `json:"schemaVersion"`
+	Kind           string         `json:"kind"`
+	BaseSha        string         `json:"baseSha"`
+	StartSha       string         `json:"startSha"`
+	HeadSha        string         `json:"headSha"`
+	ManifestSha256 string         `json:"manifestSha256"`
+	Policy         *Policy        `json:"policy,omitempty"`
+	PolicySha256   string         `json:"policySha256,omitempty"`
+	Analyzers      []string       `json:"analyzers"`
+	Status         Status         `json:"status"`
+	Reason         string         `json:"reason,omitempty"`
+	CheckedFiles   int            `json:"checkedFiles"`
+	Coverage       []FileCoverage `json:"coverage"`
+	Findings       []Finding      `json:"findings"`
+}
+
+// MeetsSeverity treats an unspecified minimum as an inactive threshold.
+func (r Result) MeetsSeverity(minimum Severity) bool {
+	rank := func(s Severity) int {
+		switch s {
+		case Info:
+			return 1
+		case Warning:
+			return 2
+		case Error:
+			return 3
+		case Critical:
+			return 4
+		}
+		return 0
+	}
+	threshold := rank(minimum)
+	return threshold != 0 && slices.ContainsFunc(r.Findings, func(f Finding) bool { return rank(f.Severity) >= threshold })
+}
+
+// Selection keeps snapshots validated before the caller reads local settings.
+type Selection struct {
+	snapshot review.Snapshot
+	files    []selectedFile
+	checked  int
+}
+
+type selectedFile struct {
+	file     *review.FileSnapshot
+	coverage FileCoverage
+}
+
+// Select validates the snapshot before it can influence configuration or rule selection.
+func Select(ctx context.Context, snapshot review.Snapshot) (Selection, error) {
+	if err := review.ValidateSnapshotContext(ctx, snapshot); err != nil {
+		return Selection{}, err
+	}
+	selection := Selection{snapshot: snapshot}
+	for i := range snapshot.Files {
+		if err := ctx.Err(); err != nil {
+			return Selection{}, err
+		}
+		file := &snapshot.Files[i]
+		if file.Operation == "context" {
+			continue
+		}
+		coverage := FileCoverage{Path: file.NewPath, Language: DetectLanguage(file.NewPath), Status: "checked"}
+		switch {
+		case file.Operation == "D":
+			coverage.Status, coverage.Reason = "skipped", "deleted_source"
+		case coverage.Language == "":
+			coverage.Status, coverage.Reason = "skipped", "unsupported_language"
+		case file.HeadIsSymlink || file.BaseIsSymlink:
+			coverage.Status, coverage.Reason = "limited", "symbolic_link"
+		case file.IsSubmodule:
+			coverage.Status, coverage.Reason = "limited", "submodule"
+		case file.IsLFS:
+			coverage.Status, coverage.Reason = "limited", "external_lfs_source"
+		case file.IsBinary:
+			coverage.Status, coverage.Reason = "limited", "binary_source"
+		case file.SkipReason != "" || file.Head == nil || file.Base == nil && file.Operation != "A":
+			coverage.Status, coverage.Reason = "limited", "source_unavailable"
+		default:
+			selection.checked++
+		}
+		selection.files = append(selection.files, selectedFile{file, coverage})
+	}
+	return selection, nil
+}
+
+// NeedsPolicy keeps an unsupported or empty diff independent of local settings.
+func (s Selection) NeedsPolicy() bool {
+	return s.checked != 0
+}
+
+// Analyze applies the same resolved policy to both sides of each change.
+func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
+	result := Result{
+		SchemaVersion: 1, Kind: "StaticReviewResult", Status: Complete,
+		BaseSha: s.snapshot.BaseSha, StartSha: s.snapshot.StartSha, HeadSha: s.snapshot.HeadSha, ManifestSha256: s.snapshot.ManifestSha256,
+		Analyzers: []string{}, Coverage: []FileCoverage{}, Findings: []Finding{}, CheckedFiles: s.checked,
+	}
+	if s.NeedsPolicy() {
+		if err := policy.Validate(); err != nil {
+			return Result{}, err
+		}
+		result.Policy, result.PolicySha256 = &policy, policy.Hash()
+		result.Analyzers = append(result.Analyzers, "text-formatting/v1")
+	}
+	unsupported := 0
+	for _, selection := range s.files {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
+		coverage := selection.coverage
+		if coverage.Status == "checked" {
+			file := selection.file
+			var base *string
+			if file.Base != nil {
+				base = &file.Base.Content
+			}
+			findings, complete, err := compareText(ctx, base, file.Head.Content, policy, coverage.Language, file.Hunks)
+			if err != nil {
+				return Result{}, err
+			}
+			if !complete {
+				coverage.Status, coverage.Reason = "limited", "limited_text_comparison"
+			}
+			violations := map[RuleID]bool{}
+			for _, finding := range findings {
+				finding.Path, finding.Source, finding.Language = coverage.Path, "static", coverage.Language
+				result.Findings = append(result.Findings, finding)
+				violations[finding.RuleID] = true
+			}
+			for _, id := range RuleIDs() {
+				status := "passed"
+				switch {
+				case !policy.Rule(coverage.Language, id).Enabled:
+					status = "disabled"
+				case violations[id]:
+					status = "violation"
+				case !complete:
+					status = "limited"
+				}
+				coverage.Rules = append(coverage.Rules, RuleCoverage{id, status})
+			}
+		}
+		if coverage.Status == "limited" {
+			result.Status = Partial
+		}
+		if coverage.Reason == "unsupported_language" {
+			unsupported++
+		}
+		result.Coverage = append(result.Coverage, coverage)
+	}
+	if result.Status == Complete && !s.NeedsPolicy() {
+		result.Status = Skipped
+		switch {
+		case len(s.files) == 0:
+			result.Reason = "empty_diff"
+		case unsupported == len(s.files):
+			result.Reason = "unsupported_language"
+		default:
+			result.Reason = "no_changed_sources"
+		}
+	}
+	slices.SortFunc(result.Coverage, func(a, b FileCoverage) int { return cmp.Compare(a.Path, b.Path) })
+	slices.SortStableFunc(result.Findings, func(a, b Finding) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Range.StartLine, b.Range.StartLine),
+			cmp.Compare(a.Range.StartColumn, b.Range.StartColumn), cmp.Compare(a.RuleID, b.RuleID),
+			cmp.Compare(a.Range.EndLine, b.Range.EndLine), cmp.Compare(a.Range.EndColumn, b.Range.EndColumn))
+	})
+	return result, ctx.Err()
+}
