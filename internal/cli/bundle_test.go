@@ -112,9 +112,13 @@ func TestBundleReviewUsesOneCommandAndNeverRepeatsCompletedInference(t *testing.
 		return result
 	}
 	first := invoke(args)
+	if first.Kind != "ReviewArtifactBundle" || first.SchemaVersion != 2 || first.Status != "complete" || first.BaseSha != base || first.StartSha != base || first.HeadSha != head {
+		t.Fatal("review bundle changed its native JSON envelope or pinned revisions")
+	}
 	t.Setenv("MTR_BUNDLE_TEST_TOKEN", "synthetic-rotated-token")
 	second := invoke(args)
-	if calls.Load() != 1 || first.RunID != second.RunID || first.PassID != second.PassID || first.PlanHash != second.PlanHash || first.PlanFileSha256 != second.PlanFileSha256 {
+	snapshotHash := first.Entries["snapshot"].Sha256
+	if calls.Load() != 1 || first.RunID != second.RunID || first.PassID != second.PassID || first.PlanHash != second.PlanHash || first.PlanFileSha256 != second.PlanFileSha256 || snapshotHash == "" || second.Entries["snapshot"].Sha256 != snapshotHash {
 		t.Fatal("resume changed identity or repeated inference")
 	}
 	bundle, err := engine.OpenBundle(artifacts, "")
@@ -200,8 +204,8 @@ func TestBundlePrepareFailureKeepsPinnedIdentityAndOriginalDiagnostic(t *testing
 	artifacts := filepath.Join(directory, "bundle")
 	var output, diagnostic bytes.Buffer
 	code := Run([]string{"review", "--repo", repository, "--base-sha", base, "--start-sha", base, "--head-sha", head, "--config", config, "--artifacts-dir", artifacts}, &bytes.Buffer{}, &output, &diagnostic)
-	if code == 0 || requests.Load() != 0 {
-		t.Fatal("missing source caused inference or success")
+	if code != 5 || requests.Load() != 0 || output.Len() != 0 {
+		t.Fatalf("missing source produced exit %d, %d requests or stdout: %s", code, requests.Load(), output.String())
 	}
 	data, err := os.ReadFile(filepath.Join(artifacts, "bundle.json"))
 	if err != nil {
