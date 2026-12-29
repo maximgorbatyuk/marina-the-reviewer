@@ -105,7 +105,9 @@ func (s *Selection) prepareTypeContext(ctx context.Context, policy Policy) error
 	if len(suffixes) == 0 {
 		return ctx.Err()
 	}
-	extra, err := review.PrepareStaticContext(ctx, s.snapshot, suffixes)
+	extra, err := review.PrepareStaticContext(ctx, s.snapshot, suffixes, func(path string) bool {
+		return policy.pathExclusion(path) != ""
+	})
 	if err != nil {
 		return err
 	}
@@ -131,7 +133,8 @@ func (s Selection) analyzeTypes(ctx context.Context, policy Policy, language Lan
 					continue
 				}
 				actual, suffix := matchLanguage(source.Path)
-				if actual != JavaScript || strings.HasPrefix(source.Content, "version https://git-lfs.github.com/spec/v1\n") {
+				if actual != JavaScript || policy.sourceExclusion(source.Path, source) != "" ||
+					strings.HasPrefix(source.Content, "version https://git-lfs.github.com/spec/v1\n") {
 					continue
 				}
 				metrics, err := parse(ctx, source, suffix)
@@ -148,15 +151,17 @@ func (s Selection) analyzeTypes(ctx context.Context, policy Policy, language Lan
 		}
 	}
 	for _, file := range s.snapshot.Files {
+		excludedBase := policy.sourceExclusion(file.OldPath, file.Base) != ""
+		excludedHead := policy.sourceExclusion(file.NewPath, file.Head) != ""
 		if measureDuplicates && file.Operation != "A" && file.Operation != "C" && file.Operation != "context" &&
-			DetectLanguage(file.OldPath) == language {
+			DetectLanguage(file.OldPath) == language && !excludedBase {
 			changedBase[file.OldPath] = true
 		}
-		if file.Operation != "A" && DetectLanguage(file.OldPath) == language &&
+		if file.Operation != "A" && DetectLanguage(file.OldPath) == language && !excludedBase &&
 			(file.Base == nil || file.BaseIsSymlink || strings.HasPrefix(file.Base.Content, "version https://git-lfs.github.com/spec/v1\n")) {
 			gaps[review.Base] = append(gaps[review.Base], file.OldPath)
 		}
-		if file.Operation != "D" && DetectLanguage(file.NewPath) == language &&
+		if file.Operation != "D" && DetectLanguage(file.NewPath) == language && !excludedHead &&
 			(file.Head == nil || file.HeadIsSymlink || file.IsBinary || file.IsLFS || file.IsSubmodule) {
 			gaps[review.Head] = append(gaps[review.Head], file.NewPath)
 		}
@@ -172,6 +177,9 @@ func (s Selection) analyzeTypes(ctx context.Context, policy Policy, language Lan
 			source := &s.context.Sources[i]
 			actual, suffix := matchLanguage(source.Path)
 			if actual != language && (!includeJavaScript || actual != JavaScript) {
+				continue
+			}
+			if policy.sourceExclusion(source.Path, source) != "" {
 				continue
 			}
 			key := sourceKey{source.Path, source.Sha256}

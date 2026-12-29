@@ -48,7 +48,8 @@ func parseJavaMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 			token.spelling = string(translated)
 		}
 	}
-	sites, literals, literalReason, ok := javaMetricSites(ctx, root, input)
+	var styles styleEvidence
+	sites, literals, literalReason, ok := javaMetricSites(ctx, root, input, &styles)
 	if !ok {
 		return sourceMetrics{reason: "structural_budget_limit"}, ctx.Err()
 	}
@@ -64,6 +65,7 @@ func parseJavaMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 	}
 	result.types, result.typeAliases = javaTypeParts(ctx, root, input, packageName)
 	result.duplicateLiterals, result.duplicateLiteralReason = literals, literalReason
+	result.style = styles
 	return result, finishTypeParts(ctx, source.Content, result.types)
 }
 
@@ -91,9 +93,10 @@ type javaMetricScope struct {
 	recordParameters transit.Node
 	isRecord         bool
 	templateLiteral  bool
+	style            javaStyleScope
 }
 
-func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalInput) ([]treeMetricSite, []duplicateLiteral, string, bool) {
+func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalInput, styles *styleEvidence) ([]treeMetricSite, []duplicateLiteral, string, bool) {
 	var sites []treeMetricSite
 	var literals []duplicateLiteral
 	literalReason := ""
@@ -103,9 +106,8 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 			return false
 		}
 		kind := node.Kind()
+		scope.style = scope.style.enter(ctx, styles, input, node)
 		switch kind {
-		case "import_declaration":
-			return true
 		case "string_literal":
 			if !scope.templateLiteral && literalReason != "duplicate_literal_limit" {
 				start, end := node.StartByte(), node.EndByte()
@@ -168,6 +170,11 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 			if kind == "object_creation_expression" && child.Kind() == "class_body" {
 				childScope.owner = javaQualifiedName(scope.owner, "anonymous")
 				childScope.isRecord = false
+				childScope.style.inheritedMethods = true
+			}
+			if kind == "enum_constant" && child.Kind() == "class_body" {
+				childScope.style.inheritedMethods = true
+				childScope.style.skipNumbers = false
 			}
 			if !walk(child, childScope, depth+1) {
 				return false

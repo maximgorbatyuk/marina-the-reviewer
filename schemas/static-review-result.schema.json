@@ -378,6 +378,36 @@
         {
           "additionalProperties": false,
           "properties": {
+            "allowedMagicNumbers": {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "excludePathPrefixes": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "includeGenerated": {
+              "type": "boolean"
+            },
+            "includeVendor": {
+              "type": "boolean"
+            },
             "rules": {
               "additionalProperties": {
                 "additionalProperties": {

@@ -73,3 +73,24 @@ func transitMetricTokens(ctx context.Context, root transit.Node, ignore func(str
 		}
 	}
 }
+
+func styleTransitUnparen(node transit.Node) transit.Node {
+	for node != (transit.Node{}) && node.Kind() == "parenthesized_expression" {
+		node = styleTransitOperand(node)
+	}
+	return node
+}
+
+func styleTransitOperand(node transit.Node) transit.Node {
+	var operand transit.Node
+	for child := range node.NamedChildren() {
+		if child.IsExtra() {
+			continue
+		}
+		if operand != (transit.Node{}) {
+			return transit.Node{}
+		}
+		operand = child
+	}
+	return operand
+}

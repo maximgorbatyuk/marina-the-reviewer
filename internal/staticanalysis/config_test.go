@@ -178,9 +178,9 @@ func TestStaticConfigExample(t *testing.T) {
 	defaults := DefaultPolicy()
 	for _, rule := range RuleIDs() {
 		key := strings.ToLower(string(rule))
-		severity := defaults.Rule(Go, rule).Severity
-		if !strings.Contains(example, "# enabled."+key+" = true") ||
-			!strings.Contains(example, fmt.Sprintf("# severity.%s = %q", key, severity)) {
+		setting := defaults.Rule(Go, rule)
+		if !strings.Contains(example, fmt.Sprintf("# enabled.%s = %t", key, setting.Enabled)) ||
+			!strings.Contains(example, fmt.Sprintf("# severity.%s = %q", key, setting.Severity)) {
 			t.Errorf("example is missing the default fields for %s", rule)
 		}
 	}

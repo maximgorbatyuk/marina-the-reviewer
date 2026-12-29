@@ -150,6 +150,7 @@ func RulesForLanguage(language Language) []RuleID {
 			}
 		}
 		ids = append(ids, duplicateRuleIDs()...)
+		ids = append(ids, styleRuleIDs()...)
 	}
 	return ids
 }
@@ -199,15 +200,20 @@ func (s Selection) NeedsPolicy() bool {
 
 // Analyze applies the same resolved policy to both sides of each change.
 func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
+	if s.NeedsPolicy() {
+		if err := policy.Validate(); err != nil {
+			return Result{}, err
+		}
+		if err := s.applyExclusions(ctx, policy); err != nil {
+			return Result{}, err
+		}
+	}
 	result := Result{
 		SchemaVersion: 1, Kind: "StaticReviewResult", Status: Complete,
 		BaseSha: s.snapshot.BaseSha, StartSha: s.snapshot.StartSha, HeadSha: s.snapshot.HeadSha, ManifestSha256: s.snapshot.ManifestSha256,
 		Analyzers: []string{}, Coverage: []FileCoverage{}, Findings: []Finding{}, CheckedFiles: s.checked,
 	}
 	if s.NeedsPolicy() {
-		if err := policy.Validate(); err != nil {
-			return Result{}, err
-		}
 		result.Policy, result.PolicySha256 = &policy, policy.Hash()
 		s.webCache = map[webSourceKey]sourceMetrics{}
 		result.Analyzers = append(result.Analyzers, "text-formatting/v1")
@@ -228,6 +234,7 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 	checkedBranches := false
 	checkedSemantics := false
 	checkedDuplicates := false
+	checkedStyle := false
 	for _, language := range SupportedLanguages() {
 		adapter, exists := structuralAdapters[language]
 		if !exists {
@@ -243,6 +250,7 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 			checkedBranches = checkedBranches || branchesEnabled(policy, language)
 			checkedSemantics = checkedSemantics || semanticEnabled(policy, language, false) || semanticEnabled(policy, language, true)
 			checkedDuplicates = checkedDuplicates || duplicatesEnabled(policy, language)
+			checkedStyle = checkedStyle || styleEnabled(policy, language)
 		}
 	}
 	if checkedBranches {
@@ -254,7 +262,11 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 	if checkedDuplicates {
 		result.Analyzers = append(result.Analyzers, "normalized-duplicates/v1")
 	}
+	if checkedStyle {
+		result.Analyzers = append(result.Analyzers, "source-conventions/v1")
+	}
 	unsupported := 0
+	excluded := 0
 	for _, selection := range s.files {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -316,6 +328,9 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 				for _, id := range duplicateRuleIDs() {
 					coverage.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
 				}
+				for _, id := range styleRuleIDs() {
+					coverage.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
+				}
 			}
 		}
 		if coverage.Status == "limited" {
@@ -323,6 +338,10 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 		}
 		if coverage.Reason == "unsupported_language" {
 			unsupported++
+		}
+		switch coverage.Reason {
+		case "generated_source", "vendor_source", "configured_source_exclusion":
+			excluded++
 		}
 		result.Coverage = append(result.Coverage, coverage)
 	}
@@ -333,6 +352,8 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 			result.Reason = "empty_diff"
 		case unsupported == len(s.files):
 			result.Reason = "unsupported_language"
+		case excluded != 0:
+			result.Reason = "excluded_sources"
 		default:
 			result.Reason = "no_changed_sources"
 		}

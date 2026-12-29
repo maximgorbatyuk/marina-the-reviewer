@@ -50,6 +50,10 @@ const (
 	DuplicateCodeBlocks        RuleID = "DUPLICATE_CODE_BLOCKS"
 	DuplicateMethods           RuleID = "DUPLICATE_METHODS"
 	DuplicateStringLiterals    RuleID = "DUPLICATE_STRING_LITERALS"
+	NamingConvention           RuleID = "NAMING_CONVENTION"
+	MagicNumber                RuleID = "MAGIC_NUMBER"
+	CommentedOutCode           RuleID = "COMMENTED_OUT_CODE"
+	TodoFixme                  RuleID = "TODO_FIXME"
 )
 
 // Severity describes the configured importance of a finding.
@@ -81,7 +85,11 @@ type RuleSettings struct {
 
 // Policy records resolved settings so analysis can be reproduced on resume.
 type Policy struct {
-	Rules map[Language]map[RuleID]RuleSettings `json:"rules"`
+	Rules               map[Language]map[RuleID]RuleSettings `json:"rules"`
+	AllowedMagicNumbers map[Language][]string                `json:"allowedMagicNumbers,omitempty"`
+	IncludeGenerated    bool                                 `json:"includeGenerated,omitempty"`
+	IncludeVendor       bool                                 `json:"includeVendor,omitempty"`
+	ExcludePathPrefixes []string                             `json:"excludePathPrefixes,omitempty"`
 }
 
 type ruleGroup uint8
@@ -93,6 +101,7 @@ const (
 	typeRule
 	semanticRule
 	duplicateRule
+	styleRule
 )
 
 type ruleDefinition struct {
@@ -273,6 +282,10 @@ var ruleDefinitions = [...]ruleDefinition{
 	{DuplicateCodeBlocks, duplicateRule, "Minimum significant lines in matching code blocks.", LowerBound, 1, maximumRuleThreshold, defaultDuplicateRule(defaultDuplicateCodeBlockLines)},
 	{DuplicateMethods, duplicateRule, "Repeated implementations of nonempty methods or functions.", "", 0, 0, defaultDuplicateRule(0)},
 	{DuplicateStringLiterals, duplicateRule, "Minimum occurrences of the same nonempty string in one language.", LowerBound, 2, maximumRuleThreshold, defaultDuplicateRule(defaultDuplicateStringOccurrences)},
+	{id: NamingConvention, group: styleRule, description: "Declaration names that differ from the language convention.", defaultValue: RuleSettings{Severity: Info}},
+	{id: MagicNumber, group: styleRule, description: "Numeric literals in executable expressions outside the allowlist.", defaultValue: RuleSettings{Severity: Info}},
+	{id: CommentedOutCode, group: styleRule, description: "Commented-out statements outside documentation.", defaultValue: RuleSettings{Severity: Info}},
+	{id: TodoFixme, group: styleRule, description: "TODO or FIXME markers in source comments.", defaultValue: RuleSettings{Enabled: true, Severity: Info}},
 }
 
 func defaultDuplicateRule(threshold int) RuleSettings {
@@ -324,6 +337,8 @@ func typeRuleIDs() []RuleID { return ruleIDsInGroup(typeRule) }
 func semanticRuleIDs() []RuleID { return ruleIDsInGroup(semanticRule) }
 
 func duplicateRuleIDs() []RuleID { return ruleIDsInGroup(duplicateRule) }
+
+func styleRuleIDs() []RuleID { return ruleIDsInGroup(styleRule) }
 
 func ruleIDsInGroup(group ruleGroup) []RuleID {
 	var ids []RuleID
@@ -380,7 +395,7 @@ func (p Policy) Validate() error {
 			}
 		}
 	}
-	return nil
+	return p.validateStyleOptions()
 }
 
 func validSeverity(severity Severity) bool {

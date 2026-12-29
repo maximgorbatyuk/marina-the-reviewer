@@ -85,7 +85,7 @@ type staticContextMember struct {
 }
 
 // PrepareStaticContext reads bounded unchanged objects separately from the AI snapshot.
-func PrepareStaticContext(ctx context.Context, snapshot Snapshot, suffixes []string) (StaticContext, error) {
+func PrepareStaticContext(ctx context.Context, snapshot Snapshot, suffixes []string, omitPath func(string) bool) (StaticContext, error) {
 	if err := ctx.Err(); err != nil {
 		return StaticContext{}, err
 	}
@@ -96,7 +96,7 @@ func PrepareStaticContext(ctx context.Context, snapshot Snapshot, suffixes []str
 	var trees [2]staticTree
 	if len(suffixes) != 0 {
 		for rev, sha := range [2]string{snapshot.BaseSha, snapshot.HeadSha} {
-			trees[rev] = readStaticTree(ctx, snapshot.Repository, sha, suffixes)
+			trees[rev] = readStaticTree(ctx, snapshot.Repository, sha, suffixes, omitPath)
 			if err := ctx.Err(); err != nil {
 				return StaticContext{}, err
 			}
@@ -254,7 +254,7 @@ func staticContextOccupied(snapshot Snapshot) [2]map[string]bool {
 	return occupied
 }
 
-func readStaticTree(ctx context.Context, repo, commit string, suffixes []string) staticTree {
+func readStaticTree(ctx context.Context, repo, commit string, suffixes []string, omitPath func(string) bool) staticTree {
 	data, limited, err := staticGitOutput(ctx, repo, "", maxStaticTreeBytes, "ls-tree", "-rlz", "--full-tree", commit)
 	tree := staticTree{entries: map[string]staticTreeEntry{}}
 	if err != nil {
@@ -285,6 +285,9 @@ func readStaticTree(ctx context.Context, repo, commit string, suffixes []string)
 			continue
 		}
 		p := string(rawPath)
+		if omitPath != nil && omitPath(p) {
+			continue
+		}
 		marker := staticProjectMarker(p)
 		lower := strings.ToLower(p)
 		source := !marker && slices.ContainsFunc(normalized, func(suffix string) bool { return suffix != "" && strings.HasSuffix(lower, suffix) })

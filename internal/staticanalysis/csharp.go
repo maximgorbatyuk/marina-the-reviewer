@@ -26,6 +26,7 @@ type csharpScope struct {
 	typePart                   int
 	typeParameters             map[string]bool
 	aliases                    *csharpAliases
+	style                      csharpStyleScope
 }
 
 type csharpMetrics struct {
@@ -39,6 +40,8 @@ type csharpMetrics struct {
 	reason                 string
 	duplicateLiterals      []duplicateLiteral
 	duplicateLiteralReason string
+	styles                 styleEvidence
+	testPath               bool
 }
 
 func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suffix string) (sourceMetrics, error) {
@@ -68,8 +71,9 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 	if root.Kind() != "compilation_unit" || root.HasError() && suffix != ".csx" {
 		return sourceMetrics{reason: "csharp_syntax_incomplete"}, nil
 	}
-	m := csharpMetrics{ctx: ctx, source: source.Content, tokens: []metricToken{}}
+	m := csharpMetrics{ctx: ctx, source: source.Content, tokens: []metricToken{}, testPath: styleTestPath(source.Path)}
 	nodes := root.Children(nil)
+	imports := m.csharpNamespaceImports(nodes)
 	fileScope := len(nodes)
 	for i, node := range nodes {
 		if node.Kind() == "file_scoped_namespace_declaration" {
@@ -78,6 +82,7 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 		}
 	}
 	scope := csharpScope{typePart: -1, aliases: m.typeAliases(nodes[:fileScope], nil)}
+	_, scope.style.xunitImport = imports["namespace:Xunit"]
 	for i, node := range nodes {
 		if m.reason != "" || ctx.Err() != nil {
 			break
@@ -132,8 +137,9 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 		return sourceMetrics{}, err
 	}
 	result.types = m.typeParts
-	result.typeAliases = m.csharpNamespaceImports(nodes)
+	result.typeAliases = imports
 	result.duplicateLiterals, result.duplicateLiteralReason = m.duplicateLiterals, m.duplicateLiteralReason
+	result.style = m.styles
 	if m.reason != "" {
 		return sourceMetrics{reason: m.reason}, ctx.Err()
 	}
@@ -141,7 +147,11 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 }
 
 func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int) {
-	if m.reason != "" || m.ctx.Err() != nil || node.Kind() == "comment" {
+	if m.reason != "" || m.ctx.Err() != nil {
+		return
+	}
+	if node.Kind() == "comment" {
+		m.csharpStyleComment(node)
 		return
 	}
 	if depth > maxCSharpTreeDepth {
@@ -158,8 +168,14 @@ func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int
 		return
 	}
 	if strings.HasPrefix(kind, "preproc_") {
+		for _, child := range node.NamedChildren(nil) {
+			if child.Kind() == "comment" {
+				m.csharpStyleComment(child)
+			}
+		}
 		return
 	}
+	scope.style = m.collectCSharpStyle(node, scope.style, scope.aliases)
 	switch kind {
 	case "string_literal", "verbatim_string_literal", "raw_string_literal":
 		m.collectDuplicateLiteral(node)
@@ -174,7 +190,11 @@ func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int
 	case "namespace_declaration":
 		scope.namespace = csharpQualified(scope.namespace, m.codeName(node.ChildByFieldName("name")))
 		if body := node.ChildByFieldName("body"); !body.IsNull() {
-			scope.aliases = m.typeAliases(body.NamedChildren(nil), scope.aliases)
+			declarations := body.NamedChildren(nil)
+			scope.aliases = m.typeAliases(declarations, scope.aliases)
+			if m.testPath && !scope.style.xunitImport {
+				_, scope.style.xunitImport = m.csharpNamespaceImports(declarations)["namespace:Xunit"]
+			}
 		}
 	case "class_declaration", "struct_declaration", "record_declaration", "interface_declaration", "enum_declaration":
 		declaredName := m.codeName(node.ChildByFieldName("name"))

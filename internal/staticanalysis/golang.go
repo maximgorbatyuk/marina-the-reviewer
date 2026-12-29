@@ -31,7 +31,7 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 		return sourceMetrics{}, nil
 	}
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, source.Path, source.Content, parser.SkipObjectResolution|parser.AllErrors)
+	file, err := parser.ParseFile(fset, source.Path, source.Content, parser.SkipObjectResolution|parser.AllErrors|parser.ParseComments)
 	if ctx.Err() != nil {
 		return sourceMetrics{}, ctx.Err()
 	}
@@ -68,6 +68,7 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 		result.duplicateTokenLimited = true
 	}
 	result.duplicateLiterals, result.duplicateLiteralReason = goDuplicateLiterals(ctx, file, physical, source.Content)
+	result.style = goStyleEvidence(ctx, file, physical, source, typeProof.info)
 	result.goNames = goPackageNames(ctx, file)
 	result.goErrorResults = typeProof.errorResults(ctx, file)
 	result.goConstrained = goConstrainedSource(source.Path, source.Content[:physical.Offset(file.Package)])

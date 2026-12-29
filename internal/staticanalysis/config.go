@@ -98,20 +98,30 @@ func parsePolicy(data []byte) (Policy, error) {
 	base := defaultRules()
 	languages, hasLanguages := fields["languages"]
 	delete(fields, "languages")
+	options := map[string]any{}
+	for _, key := range []string{"allowed_magic_numbers", "include_generated", "include_vendor", "exclude_path_prefixes"} {
+		if value, exists := fields[key]; exists {
+			options[key] = value
+			delete(fields, key)
+		}
+	}
 	if problem := applyRuleFields(base, fields, nil); problem != nil {
 		return Policy{}, policyProblem(data, problem)
 	}
 	policy := policyFromRules(base)
+	if problem := applyStyleOptions(&policy, options); problem != nil {
+		return Policy{}, policyProblem(data, problem)
+	}
 	if !hasLanguages {
 		return policy, nil
 	}
-	if problem := applyLanguageFields(policy, languages); problem != nil {
+	if problem := applyLanguageFields(&policy, languages); problem != nil {
 		return Policy{}, policyProblem(data, problem)
 	}
 	return policy, nil
 }
 
-func applyLanguageFields(policy Policy, value any) *configProblem {
+func applyLanguageFields(policy *Policy, value any) *configProblem {
 	languages, ok := value.(map[string]any)
 	if !ok {
 		return &configProblem{[]string{"languages"}, "languages must be a table"}
@@ -125,6 +135,14 @@ func applyLanguageFields(policy Policy, value any) *configProblem {
 		fields, ok := languages[key].(map[string]any)
 		if !ok {
 			return &configProblem{scope, "language settings must be a table"}
+		}
+		if value, exists := fields["allowed_magic_numbers"]; exists {
+			numbers, problem := readAllowedMagicNumbers(value, append(scope, "allowed_magic_numbers"))
+			if problem != nil {
+				return problem
+			}
+			policy.setAllowedMagicNumbers(language, numbers)
+			delete(fields, "allowed_magic_numbers")
 		}
 		if problem := applyRuleFields(policy.Rules[language], fields, scope); problem != nil {
 			return problem
@@ -248,6 +266,10 @@ func ConfigExample() string {
 	var example strings.Builder
 	example.WriteString("# Save as .marinadoreview/config.toml in the directory where review starts.\n")
 	example.WriteString("# Omitted settings use the defaults below. Maximum values are allowed at the boundary.\n\n")
+	example.WriteString("# allowed_magic_numbers = [-1, 0, 1]\n")
+	example.WriteString("# include_generated = false\n")
+	example.WriteString("# include_vendor = false\n")
+	example.WriteString("# exclude_path_prefixes = []\n\n")
 	for _, rule := range ruleDefinitions {
 		key := rule.key()
 		_, _ = fmt.Fprintf(&example, "# %s\n", rule.description)

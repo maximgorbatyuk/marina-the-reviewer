@@ -24,6 +24,7 @@ type functionMatch struct {
 	file        string
 	function    functionMetrics
 	before      *functionMetrics
+	beforePath  string
 	ambiguous   bool
 	branchLines []symbolLineBand
 }
@@ -120,14 +121,15 @@ func matchFunctions(ctx context.Context, base, head []analyzedSource) ([]functio
 		}
 		if ref.file.report {
 			match := functionMatch{file: ref.file.path, function: *ref.function, before: pairs.matched[i], ambiguous: ref.blocked || pairs.uncertain[i]}
-			if !match.ambiguous && match.before != nil && len(ref.function.branchIssues) != 0 && len(match.before.branchIssues) != 0 {
+			if !match.ambiguous && match.before != nil {
 				if priorPaths == nil {
 					priorPaths = make(map[*functionMetrics]string, len(pairs.before))
 					for _, prior := range pairs.before {
 						priorPaths[prior.function] = prior.file.path
 					}
 				}
-				if ref.file.predecessor == priorPaths[match.before] {
+				match.beforePath = priorPaths[match.before]
+				if ref.file.predecessor == match.beforePath && len(ref.function.branchIssues) != 0 && len(match.before.branchIssues) != 0 {
 					positions, exists := branchMaps[ref.file.path]
 					if !exists {
 						positions = symbolLineMap(ctx, ref.file.hunks, false)

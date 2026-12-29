@@ -29,7 +29,7 @@ func TestStaticContextUsesPinnedObjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected, err := PrepareStaticContext(t.Context(), snapshot, []string{".ts", ".CS", ".rs"})
+	selected, err := PrepareStaticContext(t.Context(), snapshot, []string{".ts", ".CS", ".rs"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestStaticContextUsesPinnedObjects(t *testing.T) {
 		t.Fatalf("original snapshot changed: %v", err)
 	}
 	t.Setenv("GIT_OBJECT_DIRECTORY", filepath.Join(dir, "ignored-objects"))
-	repeat, err := PrepareStaticContext(t.Context(), snapshot, []string{".rs", ".cs", ".ts", ".ts", ".csproj"})
+	repeat, err := PrepareStaticContext(t.Context(), snapshot, []string{".rs", ".cs", ".ts", ".ts", ".csproj"}, nil)
 	if err != nil || !reflect.DeepEqual(selected, repeat) {
 		t.Fatalf("context identity changed with suffix order or Git environment: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestStaticContextReportsBudgetAndUnavailableGit(t *testing.T) {
 		"a.cs":     strings.Repeat("a", (2<<20)+1),
 		"b.cs":     strings.Repeat("b", (2<<20)+1),
 	}, nil)
-	selected, err := PrepareStaticContext(t.Context(), snapshot, []string{".cs"})
+	selected, err := PrepareStaticContext(t.Context(), snapshot, []string{".cs"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +133,11 @@ func TestStaticContextReportsBudgetAndUnavailableGit(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := PrepareStaticContext(ctx, snapshot, []string{".cs"}); !errors.Is(err, context.Canceled) {
+	if _, err := PrepareStaticContext(ctx, snapshot, []string{".cs"}, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled preparation: %v", err)
 	}
 	snapshot.Repository = filepath.Join(t.TempDir(), "missing")
-	selected, err = PrepareStaticContext(t.Context(), snapshot, []string{".cs"})
+	selected, err = PrepareStaticContext(t.Context(), snapshot, []string{".cs"}, nil)
 	if err != nil || len(selected.Sources) != 0 || len(selected.Missing) != 2 {
 		t.Fatalf("missing Git checkout: %+v, %v", selected, err)
 	}

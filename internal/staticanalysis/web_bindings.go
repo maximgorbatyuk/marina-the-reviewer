@@ -56,13 +56,14 @@ type webSemanticCollector struct {
 	remaining    int
 	jsx          bool
 	jsxFactories []string
+	jsxNames     map[int]bool
 	module       bool
 	duplicates   *webDuplicateCollector
 }
 
 const webFileEvidence = -1
 
-func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit.Node, duplicates *webDuplicateCollector) map[int]*semanticEvidence {
+func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit.Node, duplicates *webDuplicateCollector, style *styleEvidence) map[int]*semanticEvidence {
 	m := webSemanticCollector{
 		ctx: ctx, source: source, remaining: maxTreeNodes * 4,
 		boundaries: make(map[transit.Node]*webValueScope), declarations: make(map[transit.Node]bool),
@@ -106,6 +107,11 @@ func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit
 	}
 	if m.remaining > 0 && ctx.Err() == nil {
 		m.recordUnused()
+		for i := range style.names {
+			if m.jsxNames[style.names[i].span.start] {
+				style.names[i].kind = styleTypeName
+			}
+		}
 		return m.evidence
 	}
 	// An incomplete walk cannot prove that an apparent absence of reads is real.

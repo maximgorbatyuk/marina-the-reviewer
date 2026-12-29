@@ -27,6 +27,7 @@ type sourceMetrics struct {
 	duplicateBoundaries    map[int]bool
 	duplicateLiterals      []duplicateLiteral
 	duplicateLiteralReason string
+	style                  styleEvidence
 }
 
 type functionMetrics struct {
@@ -85,7 +86,8 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 	symbolsEnabled = symbolsEnabled || branchesEnabled(policy, language) || semanticEnabled(policy, language, false)
 	measureTypes := typesEnabled(policy, language)
 	measureDuplicates := duplicatesEnabled(policy, language)
-	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled && !measureTypes && !measureDuplicates && !semanticEnabled(policy, language, true) {
+	measureStyle := styleEnabled(policy, language)
+	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled && !measureTypes && !measureDuplicates && !measureStyle && !semanticEnabled(policy, language, true) {
 		return results, nil
 	}
 	for _, selected := range s.files {
@@ -105,6 +107,7 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 		file := &s.snapshot.Files[i]
 		// A binary or unavailable Head does not make the regular Base unmeasurable.
 		if source := file.Base; source != nil && !file.BaseIsSymlink && DetectLanguage(source.Path) == language &&
+			policy.sourceExclusion(source.Path, source) == "" &&
 			(!file.IsLFS || !strings.HasPrefix(source.Content, "version https://git-lfs.github.com/spec/v1\n")) {
 			if _, exists := base[source.Path]; !exists {
 				_, suffix := matchLanguage(source.Path)
@@ -124,12 +127,12 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 		}
 		file := &s.snapshot.Files[i]
 		fileLanguage, suffix := matchLanguage(file.NewPath)
-		if file.Operation == "D" || fileLanguage != language {
+		if file.Operation == "D" || fileLanguage != language || policy.sourceExclusion(file.NewPath, file.Head) != "" {
 			continue
 		}
 		headPaths[file.NewPath] = true
 		entry := analyzedSource{path: file.NewPath, language: language, hunks: file.Hunks}
-		if file.Operation != "A" && file.Operation != "C" {
+		if file.Operation != "A" && file.Operation != "C" && policy.sourceExclusion(file.OldPath, file.Base) == "" {
 			entry.predecessor = file.OldPath
 			entry.baseUnavailable = !base[file.OldPath].complete
 		}
@@ -202,7 +205,7 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 			return nil, err
 		}
 	}
-	if !symbolsEnabled {
+	if !symbolsEnabled && !measureStyle {
 		return results, nil
 	}
 	if language == Go && policy.Rule(Go, MaxBooleanParameters).Enabled {
@@ -219,6 +222,15 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 	matches, err := matchFunctions(ctx, before, after)
 	if err != nil {
 		return nil, err
+	}
+	if measureStyle {
+		// Synthetic fragments have no pinned digest and must bypass the snapshot cache.
+		if err := compareStyle(ctx, policy, language, before, after, matches, structuralAdapters[language].parse, results); err != nil {
+			return nil, err
+		}
+	}
+	if !symbolsEnabled {
+		return results, ctx.Err()
 	}
 	for _, match := range matches {
 		if err := ctx.Err(); err != nil {

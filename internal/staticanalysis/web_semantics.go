@@ -49,6 +49,7 @@ func (m *webSemanticCollector) visit(node, parent transit.Node, scope *webValueS
 	case "assignment_expression":
 		m.selfAssignment(node, scope, visit.context)
 	case "jsx_opening_element", "jsx_self_closing_element", "jsx_fragment":
+		m.noteJSXStyleName(node, scope)
 		for _, factory := range m.jsxFactories {
 			if !m.consume() {
 				break
@@ -99,6 +100,21 @@ func (m *webSemanticCollector) visit(node, parent transit.Node, scope *webValueS
 		}
 		m.visit(child, node, scope, next)
 	}
+}
+
+func (m *webSemanticCollector) noteJSXStyleName(node transit.Node, scope *webValueScope) {
+	name, ok := node.ChildByFieldName("name")
+	if !ok || name.Kind() != "identifier" || !webReference(name, node, m.source) {
+		return
+	}
+	binding := scope.resolve(m.identifier(name), false)
+	if binding == nil || binding.ambiguous || binding.scope.dynamic {
+		return
+	}
+	if m.jsxNames == nil {
+		m.jsxNames = make(map[int]bool)
+	}
+	m.jsxNames[binding.declaration.StartByte()] = true
 }
 
 func (m *webSemanticCollector) use(binding *webBinding) {

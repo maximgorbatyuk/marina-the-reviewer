@@ -293,3 +293,16 @@ func TestRunRejectsMissingStaticStageBeforeAI(t *testing.T) {
 		t.Fatalf("legacy plan: exit %d, requests %d, result %q, stderr %q", code, calls.Load()-before, result.Kind, stderr)
 	}
 }
+
+func TestStaticTodoDoesNotStopAI(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	repo := staticTestRepository(t, map[string]string{"notes.go": "package sample\nfunc example() {\n // TODO check this later\n}\n"})
+	config, calls := staticLocalProvider(t)
+	code, out, stderr := invokeStaticWorkflow(t, "review", "--repo", repo, "--base", "HEAD^", "--config", config, "--no-fallback", "--stop-before-ai-on", "warning")
+	report := readStaticCombinedTest(t, out)
+	if code != 0 || calls.Load() != 1 || len(report.AI) == 0 || len(report.Static.Findings) != 1 ||
+		report.Static.Findings[0].RuleID != "TODO_FIXME" || report.Static.Findings[0].Severity != "info" {
+		t.Fatalf("informational TODO should allow AI: exit %d, requests %d, static %+v, stderr %q", code, calls.Load(), report.Static, stderr)
+	}
+}

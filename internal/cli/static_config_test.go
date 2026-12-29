@@ -102,8 +102,9 @@ type staticTestResult struct {
 	Reason       string
 	CheckedFiles int
 	Findings     []struct {
-		Path   string
-		RuleID string
+		Path     string
+		RuleID   string
+		Severity string
 	}
 }
 

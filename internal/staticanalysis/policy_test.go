@@ -140,14 +140,15 @@ severity.%[1]s = "error"
 	wantBranches := []RuleID{DuplicateConditions, IdenticalBranches, DuplicateSwitchCases, EmptyCatch, EmptyConditionalBlock, NestedTernaryOperator}
 	wantSemantic := []RuleID{UnreachableCode, SelfAssignment, IgnoredError, UnusedVariable, UnusedImport, RedundantBooleanComparison, UnnecessaryElse}
 	wantDuplicates := []RuleID{DuplicateCodeBlocks, DuplicateMethods, DuplicateStringLiterals}
-	wantRules := slices.Concat(wantFormatting, wantMetrics, wantBranches, wantTypes, wantSemantic, wantDuplicates)
+	wantStyle := []RuleID{NamingConvention, MagicNumber, CommentedOutCode, TodoFixme}
+	wantRules := slices.Concat(wantFormatting, wantMetrics, wantBranches, wantTypes, wantSemantic, wantDuplicates, wantStyle)
 	if !reflect.DeepEqual(structuralRuleIDs(), wantMetrics) || !reflect.DeepEqual(formattingRuleIDs(), wantFormatting) ||
 		!reflect.DeepEqual(branchRuleIDs(), wantBranches) || !reflect.DeepEqual(typeRuleIDs(), wantTypes) ||
 		!reflect.DeepEqual(semanticRuleIDs(), wantSemantic) || !reflect.DeepEqual(duplicateRuleIDs(), wantDuplicates) ||
-		!reflect.DeepEqual(RuleIDs(), wantRules) {
+		!reflect.DeepEqual(styleRuleIDs(), wantStyle) || !reflect.DeepEqual(RuleIDs(), wantRules) {
 		t.Fatal("rule scopes do not partition the registered rules in order")
 	}
-	for _, id := range slices.Concat(wantBranches, wantSemantic, []RuleID{DuplicateMethods}) {
+	for _, id := range slices.Concat(wantBranches, wantSemantic, []RuleID{DuplicateMethods}, wantStyle) {
 		if _, err := parsePolicy([]byte(strings.ToLower(string(id)) + " = 1")); err == nil {
 			t.Errorf("accepted a numerical threshold for %s", id)
 		}
