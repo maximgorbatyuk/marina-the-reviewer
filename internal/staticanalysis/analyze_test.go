@@ -48,7 +48,7 @@ func TestStaticUnsupportedLanguage(t *testing.T) {
 		if reason, ok := reasons[entry.Path]; !ok || reason != entry.Reason || entry.Path != "into.java" && len(entry.Rules) != 0 {
 			t.Fatalf("incorrect coverage: %+v", entry)
 		}
-		if entry.Path == "into.java" && (len(entry.Rules) != len(RulesForLanguage(Java)) || entry.Rules[0].Status != "passed" || entry.Rules[4].Status != "limited") {
+		if entry.Path == "into.java" && (len(entry.Rules) != len(RulesForLanguage(Java))+1 || entry.Rules[0].Status != "passed" || entry.Rules[4].Status != "limited") {
 			t.Fatalf("incompatible Base affected text-only coverage: %+v", entry)
 		}
 	}

@@ -252,7 +252,8 @@ func TestStaticCSharpPrimaryConstructorCoverage(t *testing.T) {
 	}
 	bodyRules := []RuleID{MaxFunctionLines, MaxCyclomaticComplexity, MaxNestingDepth, MaxBooleanOperators,
 		MaxCognitiveComplexity, MaxNestedLoops, MaxLocalVariables, MaxSwitchCases, MaxCallChainLength,
-		DuplicateConditions, IdenticalBranches, DuplicateSwitchCases, EmptyCatch, EmptyConditionalBlock, NestedTernaryOperator}
+		DuplicateConditions, IdenticalBranches, DuplicateSwitchCases, EmptyCatch, EmptyConditionalBlock, NestedTernaryOperator,
+		UnreachableCode, SelfAssignment, UnusedVariable, RedundantBooleanComparison, UnnecessaryElse}
 	assertLimits := func(result Result) {
 		t.Helper()
 		if result.Status != Partial {
@@ -263,6 +264,9 @@ func TestStaticCSharpPrimaryConstructorCoverage(t *testing.T) {
 			wantLimited[id] = true
 		}
 		for _, rule := range result.Coverage[0].Rules {
+			if rule.RuleID == IgnoredError && rule.Status == "not_applicable" && rule.Reason == "syntax_not_applicable" {
+				continue
+			}
 			if wantLimited[rule.RuleID] && rule.Reason != "csharp_primary_constructor_body_unavailable" || !wantLimited[rule.RuleID] && rule.Reason != "" {
 				t.Errorf("unexpected coverage: %+v", rule)
 			}

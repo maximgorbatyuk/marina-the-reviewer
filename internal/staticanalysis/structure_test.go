@@ -50,11 +50,16 @@ func inspect(a bool, xs []int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	equal := DefaultPolicy()
+	for _, id := range semanticRuleIDs() {
+		setting := policy.Rule(Go, id)
+		setting.Enabled = false
+		policy.Rules[Go][id], equal.Rules[Go][id] = setting, setting
+	}
 	report, err := selection.Analyze(t.Context(), policy)
 	if err != nil || report.Status != Complete || len(report.Findings) != len(want) {
 		t.Fatalf("unexpected structure report: %s %+v (%v)", report.Status, report.Findings, err)
 	}
-	equal := DefaultPolicy()
 	for _, finding := range report.Findings {
 		metric, ok := want[finding.RuleID]
 		if !ok || finding.Base == nil || *finding.Base != metric[0] || finding.Head == nil || *finding.Head != metric[1] || finding.Symbol != "inspect" {

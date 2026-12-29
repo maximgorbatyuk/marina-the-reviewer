@@ -9,13 +9,18 @@ import (
 )
 
 type sourceMetrics struct {
-	packageName string
-	codeLines   int
-	functions   []functionMetrics
-	complete    bool
-	reason      string
-	types       []typePart
-	typeAliases map[string]string
+	packageName     string
+	codeLines       int
+	functions       []functionMetrics
+	complete        bool
+	reason          string
+	types           []typePart
+	typeAliases     map[string]string
+	semanticIssues  []semanticIssue
+	semanticReasons map[RuleID]string
+	goNames         map[string]bool
+	goErrorResults  map[string][]bool
+	goConstrained   bool
 }
 
 type functionMetrics struct {
@@ -30,6 +35,7 @@ type functionMetrics struct {
 	booleanUnknown                              int
 	booleanReferences                           []booleanParameterReference
 	goBooleanParams                             []goBooleanParameter
+	semanticIssues                              []semanticIssue
 }
 
 type booleanParameterReference struct {
@@ -67,9 +73,9 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 	results := map[string]structuralFileResult{}
 	ids := structuralRuleIDs()
 	symbolsEnabled := slices.ContainsFunc(ids, func(id RuleID) bool { return id != MaxFileLines && policy.Rule(language, id).Enabled })
-	symbolsEnabled = symbolsEnabled || branchesEnabled(policy, language)
+	symbolsEnabled = symbolsEnabled || branchesEnabled(policy, language) || semanticEnabled(policy, language, false)
 	measureTypes := typesEnabled(policy, language)
-	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled && !measureTypes {
+	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled && !measureTypes && !semanticEnabled(policy, language, true) {
 		return results, nil
 	}
 	for _, selected := range s.files {
@@ -157,6 +163,29 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 			results[file.NewPath] = result
 		}
 		after = append(after, entry)
+	}
+	if language == Go && (semanticEnabled(policy, Go, false) || semanticEnabled(policy, Go, true)) {
+		if policy.Rule(Go, IgnoredError).Enabled {
+			resolveGoPackageDiscards(ctx, before)
+			resolveGoPackageDiscards(ctx, after)
+		}
+		limitShadowedGoNames(ctx, before)
+		limitShadowedGoNames(ctx, after)
+		for _, prior := range before {
+			base[prior.path] = prior.metrics
+		}
+	}
+	if semanticEnabled(policy, language, true) {
+		for _, entry := range after {
+			if !entry.report {
+				continue
+			}
+			prior := base[entry.predecessor]
+			result := results[entry.path]
+			result.compareSemantic(ctx, policy, language, prior.semanticIssues, entry.metrics.semanticIssues,
+				func(id RuleID) string { return prior.semanticReasons[id] }, func(id RuleID) string { return entry.metrics.semanticReasons[id] }, nil)
+			results[entry.path] = result
+		}
 	}
 	if measureTypes || policy.Rule(language, MaxBooleanParameters).Enabled {
 		if err := s.analyzeTypes(ctx, policy, language, parse, before, after, results); err != nil {
@@ -246,6 +275,11 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 			result.findings = append(result.findings, finding)
 		}
 		result.compareBranches(ctx, match, language, policy)
+		var old functionMetrics
+		if match.before != nil {
+			old = *match.before
+		}
+		result.compareSemantic(ctx, policy, language, old.semanticIssues, match.function.semanticIssues, old.limitation, match.function.limitation, &match.function)
 		results[match.file] = result
 	}
 	return results, ctx.Err()

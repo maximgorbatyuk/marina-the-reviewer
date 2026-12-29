@@ -42,6 +42,11 @@ func webMetricFiles(t *testing.T, language Language, prior, next map[string]stri
 		t.Fatal(err)
 	}
 	policy := DefaultPolicy()
+	for _, rule := range semanticRuleIDs() {
+		setting := policy.Rule(language, rule)
+		setting.Enabled = false
+		policy.Rules[language][rule] = setting
+	}
 	boolean := policy.Rule(language, MaxBooleanParameters)
 	boolean.Enabled = false
 	policy.Rules[language][MaxBooleanParameters] = boolean

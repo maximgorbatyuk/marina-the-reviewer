@@ -120,9 +120,14 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 	if m.reason != "" {
 		return sourceMetrics{reason: m.reason}, ctx.Err()
 	}
+	semantic := collectManagedSemantic(ctx, root, []byte(source.Content), CSharp, csharpSemanticSyntax, m.sites, nil, suffix == ".csx")
 	result, err := finishTreeMetrics(ctx, source.Content, "", m.sites, m.tokens)
 	if err != nil || !result.complete {
 		return result, err
+	}
+	result.semanticIssues, result.semanticReasons, err = finishSemanticEvidence(ctx, source.Content, semantic)
+	if err != nil {
+		return sourceMetrics{}, err
 	}
 	result.types = m.typeParts
 	result.typeAliases = m.csharpNamespaceImports(nodes)

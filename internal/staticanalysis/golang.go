@@ -20,6 +20,7 @@ type goMetricSite struct {
 	body            *ast.BlockStmt
 	packageScope    bool
 	signatureFields [3][]goSignatureField
+	semantic        semanticEvidence
 }
 
 func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceMetrics, error) {
@@ -46,13 +47,32 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 	if err != nil {
 		return sourceMetrics{}, err
 	}
+	typeProof := newGoErrorProof(ctx, file, fset)
+	bindings := newGoBindings(ctx, typeProof.info, file, physical, source.Content, tokens)
+	for i := range sites {
+		if err := ctx.Err(); err != nil {
+			return sourceMetrics{}, err
+		}
+		site := &sites[i]
+		site.semantic = typeProof.collect(ctx, site, physical)
+		bindings.collect(site, &site.semantic)
+	}
 	if err := assignGoRanges(ctx, source.Content, physical, sites, tokens); err != nil {
 		return sourceMetrics{}, err
 	}
 	result := sourceMetrics{packageName: file.Name.Name, codeLines: len(lines), complete: true}
+	result.goNames = goPackageNames(ctx, file)
+	result.goErrorResults = typeProof.errorResults(ctx, file)
+	result.goConstrained = goConstrainedSource(source.Path, source.Content[:physical.Offset(file.Package)])
+	fileEvidence := typeProof.collectPackage(ctx, file, physical)
+	bindings.imports(file, &fileEvidence)
+	result.semanticIssues, result.semanticReasons, err = finishSemanticEvidence(ctx, source.Content, fileEvidence)
+	if err != nil {
+		return sourceMetrics{}, err
+	}
 	packageTypes := goFileTypes(file)
 	result.types, result.typeAliases = goTypeParts(ctx, physical, file)
-	if goConstrainedSource(source.Path, source.Content[:physical.Offset(file.Package)]) {
+	if result.goConstrained {
 		for i := range result.types {
 			result.types[i].reasons = map[RuleID]string{}
 			for _, id := range typeRuleIDs() {
@@ -174,6 +194,7 @@ func assignGoRanges(ctx context.Context, source string, file *token.File, sites 
 		} else {
 			builder.assign(branchEvidence{limited: true}, &site.functionMetrics, &points)
 		}
+		addSemanticSite(len(source), &site.semantic, &site.functionMetrics, &points)
 	}
 	return assignMetricPositions(ctx, source, points)
 }

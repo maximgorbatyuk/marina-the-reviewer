@@ -53,7 +53,7 @@ mod narrowed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := DefaultPolicy()
+	policy := rustMetricsFixturePolicy()
 	for _, id := range append(formattingRuleIDs(), structuralRuleIDs()...) {
 		settings := policy.Rule(Rust, id)
 		settings.Enabled = false

@@ -143,6 +143,11 @@ func RulesForLanguage(language Language) []RuleID {
 			}
 		}
 		ids = append(ids, typeRuleIDs()...)
+		for _, id := range semanticRuleIDs() {
+			if semanticApplicable(language, id) {
+				ids = append(ids, id)
+			}
+		}
 	}
 	return ids
 }
@@ -215,6 +220,7 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 	}
 	structuralFiles := map[string]structuralFileResult{}
 	checkedBranches := false
+	checkedSemantics := false
 	for _, language := range SupportedLanguages() {
 		adapter, exists := structuralAdapters[language]
 		if !exists {
@@ -228,10 +234,14 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 			maps.Copy(structuralFiles, files)
 			result.Analyzers = append(result.Analyzers, adapter.identity)
 			checkedBranches = checkedBranches || branchesEnabled(policy, language)
+			checkedSemantics = checkedSemantics || semanticEnabled(policy, language, false) || semanticEnabled(policy, language, true)
 		}
 	}
 	if checkedBranches {
 		result.Analyzers = append(result.Analyzers, "syntax-branches/v1")
+	}
+	if checkedSemantics {
+		result.Analyzers = append(result.Analyzers, "syntax-semantics/v1")
 	}
 	unsupported := 0
 	for _, selection := range s.files {
@@ -280,6 +290,17 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 				}
 				for _, id := range typeRuleIDs() {
 					coverage.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
+				}
+				for _, id := range semanticRuleIDs() {
+					if !semanticApplicable(coverage.Language, id) {
+						coverage.Rules = append(coverage.Rules, RuleCoverage{id, "not_applicable", "syntax_not_applicable"})
+						continue
+					}
+					reason := structure.symbolReason
+					if id == UnusedImport {
+						reason = structure.fileReason
+					}
+					coverage.addRule(id, policy, violations[id], cmp.Or(reason, structure.ruleReasons[id]))
 				}
 			}
 		}

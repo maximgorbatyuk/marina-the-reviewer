@@ -26,4 +26,7 @@ const (
 	defaultStructuralMetricSeverity = Warning
 	defaultBranchesEnabled          = true
 	defaultBranchesSeverity         = Warning
+	defaultSemanticEnabled          = true
+	defaultSemanticSeverity         = Warning
+	defaultSemanticStyleSeverity    = Info
 )

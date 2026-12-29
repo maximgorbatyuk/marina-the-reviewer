@@ -28,7 +28,7 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 	if err != nil || tokens == nil {
 		return sourceMetrics{reason: "structural_budget_limit"}, err
 	}
-	sites := rustMetricSites{branchBudget: maxTreeNodes, typeAliases: map[string]string{}}
+	sites := rustMetricSites{branchBudget: maxTreeNodes, typeAliases: map[string]string{}, semanticTypes: map[branchSpan]*rustTypeScope{}}
 	collectRustSites(ctx, source.Content, root, transit.Node{}, rustMetricScope{}, &sites)
 	if err := ctx.Err(); err != nil {
 		return sourceMetrics{}, err
@@ -49,6 +49,12 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 		}
 		tokens = kept
 	}
+	proofs, fileEvidence := rustSemanticProof(ctx, source.Content, root, sites.semanticTypes)
+	for i := range sites.functions {
+		if evidence := proofs[sites.functions[i].start]; evidence != nil {
+			sites.functions[i].semantic = *evidence
+		}
+	}
 	result, err := finishTreeMetrics(ctx, source.Content, "", sites.functions, tokens)
 	if err != nil || !result.complete {
 		return result, err
@@ -57,7 +63,8 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 		return sourceMetrics{}, err
 	}
 	result.types, result.typeAliases = sites.types, sites.typeAliases
-	return result, nil
+	result.semanticIssues, result.semanticReasons, err = finishSemanticEvidence(ctx, source.Content, fileEvidence)
+	return result, err
 }
 
 type rustMetricScope struct {
@@ -77,6 +84,7 @@ type rustMetricSites struct {
 	branchBudget  int
 	types         []typePart
 	typeAliases   map[string]string
+	semanticTypes map[branchSpan]*rustTypeScope
 }
 
 func rustComment(kind string) bool {
@@ -165,6 +173,9 @@ func collectRustSites(ctx context.Context, source string, node, parent transit.N
 			sites.functions = append(sites.functions, site)
 			scope.function = rustQualifiedName(scope.function, site.name)
 		}
+	}
+	if sites.semanticTypes != nil && (rustCallable(kind) || kind == "source_file" || kind == "block" || kind == "declaration_list") {
+		sites.semanticTypes[rustBranchSpan(node)] = scope.types
 	}
 	scope.recordTypeReference(ctx, source, node, parent, sites)
 	for child, gated := range rustBranchChildren(ctx, source, node, scope.conditional) {

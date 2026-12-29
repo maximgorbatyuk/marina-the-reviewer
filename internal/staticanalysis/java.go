@@ -53,9 +53,14 @@ func parseJavaMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 		return sourceMetrics{reason: "structural_budget_limit"}, ctx.Err()
 	}
 	packageName := javaPackageName(ctx, root, input.data)
+	semantic := collectManagedSemantic(ctx, root, input.data, Java, javaSemanticSyntax, sites, input.originalOffset, false)
 	result, err := finishTreeMetrics(ctx, source.Content, packageName, sites, tokens)
 	if err != nil || !result.complete {
 		return result, err
+	}
+	result.semanticIssues, result.semanticReasons, err = finishSemanticEvidence(ctx, source.Content, semantic)
+	if err != nil {
+		return sourceMetrics{}, err
 	}
 	result.types, result.typeAliases = javaTypeParts(ctx, root, input, packageName)
 	return result, finishTypeParts(ctx, source.Content, result.types)

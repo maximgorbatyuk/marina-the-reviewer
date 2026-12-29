@@ -14,32 +14,39 @@ type RuleID string
 
 // Rule IDs stay stable when users override the default policy.
 const (
-	MaxLineLength            RuleID = "MAX_LINE_LENGTH"
-	TrailingWhitespace       RuleID = "TRAILING_WHITESPACE"
-	MaxConsecutiveBlankLines RuleID = "MAX_CONSECUTIVE_BLANK_LINES"
-	MissingFinalNewline      RuleID = "MISSING_FINAL_NEWLINE"
-	MaxFileLines             RuleID = "MAX_FILE_LINES"
-	MaxFunctionLines         RuleID = "MAX_FUNCTION_LINES"
-	MaxCyclomaticComplexity  RuleID = "MAX_CYCLOMATIC_COMPLEXITY"
-	MaxNestingDepth          RuleID = "MAX_NESTING_DEPTH"
-	MaxParameters            RuleID = "MAX_PARAMETERS"
-	MaxBooleanOperators      RuleID = "MAX_BOOLEAN_OPERATORS"
-	MaxCognitiveComplexity   RuleID = "MAX_COGNITIVE_COMPLEXITY"
-	MaxNestedLoops           RuleID = "MAX_NESTED_LOOPS"
-	MaxLocalVariables        RuleID = "MAX_LOCAL_VARIABLES"
-	MaxSwitchCases           RuleID = "MAX_SWITCH_CASES"
-	MaxCallChainLength       RuleID = "MAX_CALL_CHAIN_LENGTH"
-	MaxBooleanParameters     RuleID = "MAX_BOOLEAN_PARAMETERS"
-	MaxMethodsPerType        RuleID = "MAX_METHODS_PER_TYPE"
-	MaxFieldsPerType         RuleID = "MAX_FIELDS_PER_TYPE"
-	MaxDependenciesPerType   RuleID = "MAX_DEPENDENCIES_PER_TYPE"
-	MaxReferencedTypes       RuleID = "MAX_REFERENCED_TYPES"
-	DuplicateConditions      RuleID = "DUPLICATE_CONDITIONS"
-	IdenticalBranches        RuleID = "IDENTICAL_BRANCHES"
-	DuplicateSwitchCases     RuleID = "DUPLICATE_SWITCH_CASES"
-	EmptyCatch               RuleID = "EMPTY_CATCH"
-	EmptyConditionalBlock    RuleID = "EMPTY_CONDITIONAL_BLOCK"
-	NestedTernaryOperator    RuleID = "NESTED_TERNARY_OPERATOR"
+	MaxLineLength              RuleID = "MAX_LINE_LENGTH"
+	TrailingWhitespace         RuleID = "TRAILING_WHITESPACE"
+	MaxConsecutiveBlankLines   RuleID = "MAX_CONSECUTIVE_BLANK_LINES"
+	MissingFinalNewline        RuleID = "MISSING_FINAL_NEWLINE"
+	MaxFileLines               RuleID = "MAX_FILE_LINES"
+	MaxFunctionLines           RuleID = "MAX_FUNCTION_LINES"
+	MaxCyclomaticComplexity    RuleID = "MAX_CYCLOMATIC_COMPLEXITY"
+	MaxNestingDepth            RuleID = "MAX_NESTING_DEPTH"
+	MaxParameters              RuleID = "MAX_PARAMETERS"
+	MaxBooleanOperators        RuleID = "MAX_BOOLEAN_OPERATORS"
+	MaxCognitiveComplexity     RuleID = "MAX_COGNITIVE_COMPLEXITY"
+	MaxNestedLoops             RuleID = "MAX_NESTED_LOOPS"
+	MaxLocalVariables          RuleID = "MAX_LOCAL_VARIABLES"
+	MaxSwitchCases             RuleID = "MAX_SWITCH_CASES"
+	MaxCallChainLength         RuleID = "MAX_CALL_CHAIN_LENGTH"
+	MaxBooleanParameters       RuleID = "MAX_BOOLEAN_PARAMETERS"
+	MaxMethodsPerType          RuleID = "MAX_METHODS_PER_TYPE"
+	MaxFieldsPerType           RuleID = "MAX_FIELDS_PER_TYPE"
+	MaxDependenciesPerType     RuleID = "MAX_DEPENDENCIES_PER_TYPE"
+	MaxReferencedTypes         RuleID = "MAX_REFERENCED_TYPES"
+	DuplicateConditions        RuleID = "DUPLICATE_CONDITIONS"
+	IdenticalBranches          RuleID = "IDENTICAL_BRANCHES"
+	DuplicateSwitchCases       RuleID = "DUPLICATE_SWITCH_CASES"
+	EmptyCatch                 RuleID = "EMPTY_CATCH"
+	EmptyConditionalBlock      RuleID = "EMPTY_CONDITIONAL_BLOCK"
+	NestedTernaryOperator      RuleID = "NESTED_TERNARY_OPERATOR"
+	UnreachableCode            RuleID = "UNREACHABLE_CODE"
+	SelfAssignment             RuleID = "SELF_ASSIGNMENT"
+	IgnoredError               RuleID = "IGNORED_ERROR"
+	UnusedVariable             RuleID = "UNUSED_VARIABLE"
+	UnusedImport               RuleID = "UNUSED_IMPORT"
+	RedundantBooleanComparison RuleID = "REDUNDANT_BOOLEAN_COMPARISON"
+	UnnecessaryElse            RuleID = "UNNECESSARY_ELSE"
 )
 
 // Severity describes the configured importance of a finding.
@@ -81,6 +88,7 @@ const (
 	structuralRule
 	branchRule
 	typeRule
+	semanticRule
 )
 
 type ruleDefinition struct {
@@ -251,6 +259,17 @@ var ruleDefinitions = [...]ruleDefinition{
 	{MaxFieldsPerType, typeRule, "Maximum fields declared by a type.", UpperBound, 0, maximumRuleThreshold, defaultTypeMetric(defaultMaxFieldsPerType)},
 	{MaxDependenciesPerType, typeRule, "Maximum direct dependencies of a type.", UpperBound, 0, maximumRuleThreshold, defaultTypeMetric(defaultMaxDependenciesPerType)},
 	{MaxReferencedTypes, typeRule, "Maximum distinct types referenced by a declaration.", UpperBound, 0, maximumRuleThreshold, defaultTypeMetric(defaultMaxReferencedTypes)},
+	{UnreachableCode, semanticRule, "Instructions beyond the proven control flow.", "", 0, 0, defaultSemanticRule(defaultSemanticSeverity)},
+	{SelfAssignment, semanticRule, "Assignment to the same proven binding.", "", 0, 0, defaultSemanticRule(defaultSemanticSeverity)},
+	{IgnoredError, semanticRule, "Discarded results with a proven Go error type.", "", 0, 0, defaultSemanticRule(defaultSemanticSeverity)},
+	{UnusedVariable, semanticRule, "Local declarations without a reading reference.", "", 0, 0, defaultSemanticRule(defaultSemanticStyleSeverity)},
+	{UnusedImport, semanticRule, "Unused explicit import bindings.", "", 0, 0, defaultSemanticRule(defaultSemanticStyleSeverity)},
+	{RedundantBooleanComparison, semanticRule, "Boolean comparisons with an equivalent simpler expression.", "", 0, 0, defaultSemanticRule(defaultSemanticStyleSeverity)},
+	{UnnecessaryElse, semanticRule, "Else branches after a definite function exit with preserved scope.", "", 0, 0, defaultSemanticRule(defaultSemanticStyleSeverity)},
+}
+
+func defaultSemanticRule(severity Severity) RuleSettings {
+	return RuleSettings{Enabled: defaultSemanticEnabled, Severity: severity}
 }
 
 func defaultTypeMetric(threshold int) RuleSettings {
@@ -290,6 +309,8 @@ func structuralRuleIDs() []RuleID { return ruleIDsInGroup(structuralRule) }
 func branchRuleIDs() []RuleID { return ruleIDsInGroup(branchRule) }
 
 func typeRuleIDs() []RuleID { return ruleIDsInGroup(typeRule) }
+
+func semanticRuleIDs() []RuleID { return ruleIDsInGroup(semanticRule) }
 
 func ruleIDsInGroup(group ruleGroup) []RuleID {
 	var ids []RuleID

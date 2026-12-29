@@ -123,7 +123,7 @@ func TestStaticRustPinnedStructure(t *testing.T) {
 		MaxCognitiveComplexity: {2, 10}, MaxNestedLoops: {1, 2}, MaxLocalVariables: {1, 3},
 		MaxSwitchCases: {2, 3}, MaxCallChainLength: {2, 4},
 	}
-	policy := DefaultPolicy()
+	policy := rustMetricsFixturePolicy()
 	for rule, values := range want {
 		policy.Rules[Rust][rule] = RuleSettings{Enabled: true, Severity: Warning, Threshold: values[0]}
 	}
@@ -173,7 +173,7 @@ func TestStaticRustRefutableBindingsLimitOneRule(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			policy := DefaultPolicy()
+			policy := rustMetricsFixturePolicy()
 			policy.Rules[Rust][MaxLocalVariables] = RuleSettings{Enabled: true, Severity: Warning, Threshold: 0}
 			report, err := selection.Analyze(t.Context(), policy)
 			if err != nil || report.Status != Partial || len(report.Findings) != 0 || len(report.Coverage) != 1 {

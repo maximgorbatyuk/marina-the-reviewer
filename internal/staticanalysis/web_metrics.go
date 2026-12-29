@@ -34,6 +34,12 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 	if !collectWebFunctions(ctx, input, root, transit.Node{}, webScope{}, &sites, &branchShapeBudget, &types) {
 		return sourceMetrics{reason: "syntax_incomplete"}, ctx.Err()
 	}
+	semantic := collectWebSemanticEvidence(ctx, input, root)
+	for i := range sites {
+		if evidence := semantic[sites[i].start]; evidence != nil {
+			sites[i].semantic = *evidence
+		}
+	}
 	result, err := finishTreeMetrics(ctx, source.Content, "", sites, tokens)
 	if err != nil || !result.complete {
 		return result, err
@@ -42,6 +48,12 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 		return sourceMetrics{}, err
 	}
 	result.types, result.typeAliases = types.parts, types.aliases
+	if file := semantic[webFileEvidence]; file != nil {
+		result.semanticIssues, result.semanticReasons, err = finishSemanticEvidence(ctx, source.Content, *file)
+		if err != nil {
+			return sourceMetrics{}, err
+		}
+	}
 	return result, nil
 }
 

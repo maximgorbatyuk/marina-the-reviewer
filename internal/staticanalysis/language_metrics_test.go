@@ -82,7 +82,7 @@ func TestStaticMixedRepository(t *testing.T) {
 		t.Fatalf("inclusive thresholds got %s, findings %v, error %v", without.Status, without.Findings, err)
 	}
 	for _, file := range report.Coverage {
-		if file.Path == "broken.ts" && (file.Status != "limited" || len(file.Rules) != len(RulesForLanguage(TypeScript)) || file.Rules[0].Status != "passed") {
+		if file.Path == "broken.ts" && (file.Status != "limited" || len(file.Rules) != len(RulesForLanguage(TypeScript))+1 || file.Rules[0].Status != "passed") {
 			t.Fatalf("syntax error suppressed available checks: %+v", file)
 		}
 		if file.Path == "unknown.py" && (file.Reason != "unsupported_language" || len(file.Rules) != 0) {

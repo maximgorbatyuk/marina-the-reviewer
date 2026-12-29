@@ -13,6 +13,7 @@ type treeMetricSite struct {
 	functionMetrics
 	start, end, bodyStart, bodyEnd int
 	branches                       branchEvidence
+	semantic                       semanticEvidence
 }
 
 type metricToken struct {
@@ -69,6 +70,7 @@ func finishTreeMetrics(ctx context.Context, source, scope string, sites []treeMe
 			}
 			bodies.pending = append(bodies.pending, metricHashSpan{site.bodyStart, site.bodyEnd, &site.fingerprint})
 			branches.assign(site.branches, &site.functionMetrics, &points)
+			addSemanticSite(len(source), &site.semantic, &site.functionMetrics, &points)
 		}
 	}
 	if err := assignMetricPositions(ctx, source, points); err != nil {

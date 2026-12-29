@@ -288,7 +288,7 @@ fn count(input: i32, guard: bool) -> i32 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := DefaultPolicy()
+	policy := rustMetricsFixturePolicy()
 	for rule, threshold := range map[RuleID]int{MaxCyclomaticComplexity: 2, MaxFunctionLines: 4, MaxFileLines: 4} {
 		policy.Rules[Rust][rule] = RuleSettings{Enabled: true, Severity: Warning, Threshold: threshold}
 	}
