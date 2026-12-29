@@ -4,46 +4,78 @@ import (
 	"context"
 	"slices"
 	"strings"
+
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
-type goFileResult struct {
+type sourceMetrics struct {
+	packageName string
+	codeLines   int
+	functions   []functionMetrics
+	complete    bool
+	reason      string
+}
+
+type functionMetrics struct {
+	owner, name, signature, fingerprint, parent string
+	closure                                     bool
+	position                                    Range
+	values                                      map[RuleID]int
+	bodyReason                                  string
+}
+
+type structuralFileResult struct {
 	findings     []Finding
 	fileReason   string
 	symbolReason string
+	ruleReasons  map[RuleID]string
 }
 
-func (s Selection) analyzeGo(ctx context.Context, policy Policy) (map[string]goFileResult, error) {
-	results := map[string]goFileResult{}
-	ids := goMetricRuleIDs()
-	symbolsEnabled := slices.ContainsFunc(ids, func(id RuleID) bool { return id != MaxFileLines && policy.Rule(Go, id).Enabled })
-	if !policy.Rule(Go, MaxFileLines).Enabled && !symbolsEnabled {
+func (result *structuralFileResult) limitRule(id RuleID, reason string) {
+	if reason == "" {
+		return
+	}
+	if result.ruleReasons == nil {
+		result.ruleReasons = map[RuleID]string{}
+	}
+	if result.ruleReasons[id] == "" {
+		result.ruleReasons[id] = reason
+	}
+}
+
+func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language Language, parse func(context.Context, *review.SourceSnapshot, string) (sourceMetrics, error)) (map[string]structuralFileResult, error) {
+	results := map[string]structuralFileResult{}
+	ids := structuralRuleIDs()
+	symbolsEnabled := slices.ContainsFunc(ids, func(id RuleID) bool { return id != MaxFileLines && policy.Rule(language, id).Enabled })
+	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled {
 		return results, nil
 	}
 	for _, selected := range s.files {
-		if selected.coverage.Language == Go && selected.coverage.Status == "checked" {
-			results[selected.coverage.Path] = goFileResult{}
+		if selected.coverage.Language == language && selected.coverage.Status == "checked" {
+			results[selected.coverage.Path] = structuralFileResult{}
 		}
 	}
 	if len(results) == 0 {
 		return results, nil
 	}
-	var before, after []goAnalyzedFile
-	base := map[string]goSourceMetrics{}
+	var before, after []analyzedSource
+	base := map[string]sourceMetrics{}
 	for i := range s.snapshot.Files {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		file := &s.snapshot.Files[i]
 		// A binary or unavailable Head does not make the regular Base unmeasurable.
-		if source := file.Base; source != nil && !file.BaseIsSymlink && DetectLanguage(source.Path) == Go &&
+		if source := file.Base; source != nil && !file.BaseIsSymlink && DetectLanguage(source.Path) == language &&
 			(!file.IsLFS || !strings.HasPrefix(source.Content, "version https://git-lfs.github.com/spec/v1\n")) {
 			if _, exists := base[source.Path]; !exists {
-				parsed, err := parseGoMetrics(ctx, source)
+				_, suffix := matchLanguage(source.Path)
+				parsed, err := parse(ctx, source, suffix)
 				if err != nil {
 					return nil, err
 				}
 				base[source.Path] = parsed
-				before = append(before, goAnalyzedFile{path: source.Path, metrics: parsed})
+				before = append(before, analyzedSource{path: source.Path, language: language, metrics: parsed})
 			}
 		}
 	}
@@ -53,11 +85,12 @@ func (s Selection) analyzeGo(ctx context.Context, policy Policy) (map[string]goF
 			return nil, err
 		}
 		file := &s.snapshot.Files[i]
-		if file.Operation == "D" || DetectLanguage(file.NewPath) != Go {
+		fileLanguage, suffix := matchLanguage(file.NewPath)
+		if file.Operation == "D" || fileLanguage != language {
 			continue
 		}
 		headPaths[file.NewPath] = true
-		entry := goAnalyzedFile{path: file.NewPath}
+		entry := analyzedSource{path: file.NewPath, language: language, hunks: file.Hunks}
 		if file.Operation != "A" && file.Operation != "C" {
 			entry.predecessor = file.OldPath
 			entry.baseUnavailable = !base[file.OldPath].complete
@@ -70,7 +103,7 @@ func (s Selection) analyzeGo(ctx context.Context, policy Policy) (map[string]goF
 		parsed, exists := base[file.NewPath]
 		if !exists || file.Base == nil || file.Base.Path != file.Head.Path || file.Base.Content != file.Head.Content {
 			var err error
-			parsed, err = parseGoMetrics(ctx, file.Head)
+			parsed, err = parse(ctx, file.Head, suffix)
 			if err != nil {
 				return nil, err
 			}
@@ -81,9 +114,12 @@ func (s Selection) analyzeGo(ctx context.Context, policy Policy) (map[string]goF
 			var reason string
 			switch {
 			case !parsed.complete:
-				reason = "go_syntax_incomplete"
+				reason = parsed.reason
+				if reason == "" {
+					reason = string(language) + "_syntax_incomplete"
+				}
 			case entry.baseUnavailable:
-				reason = "go_base_unavailable"
+				reason = string(language) + "_base_unavailable"
 			default:
 				entry.report = true
 				var previous *int
@@ -91,7 +127,7 @@ func (s Selection) analyzeGo(ctx context.Context, policy Policy) (map[string]goF
 					value := base[entry.predecessor].codeLines
 					previous = &value
 				}
-				if finding, ok := goMetricFinding(MaxFileLines, policy.Rule(Go, MaxFileLines), textLineRange(1, 1, 1), previous, parsed.codeLines); ok {
+				if finding, ok := structuralMetricFinding(MaxFileLines, policy.Rule(language, MaxFileLines), textLineRange(1, 1, 1), previous, parsed.codeLines); ok {
 					result.findings = append(result.findings, finding)
 				}
 			}
@@ -106,11 +142,11 @@ func (s Selection) analyzeGo(ctx context.Context, policy Policy) (map[string]goF
 	for _, file := range s.snapshot.Files {
 		if file.Operation == "C" && !headPaths[file.OldPath] && base[file.OldPath].complete {
 			// A copy leaves its source behind, even if that source was omitted from the context.
-			after = append(after, goAnalyzedFile{path: file.OldPath, predecessor: file.OldPath, metrics: base[file.OldPath]})
+			after = append(after, analyzedSource{path: file.OldPath, predecessor: file.OldPath, language: language, metrics: base[file.OldPath]})
 			headPaths[file.OldPath] = true
 		}
 	}
-	matches, err := matchGoFunctions(ctx, before, after)
+	matches, err := matchFunctions(ctx, before, after)
 	if err != nil {
 		return nil, err
 	}
@@ -120,30 +156,39 @@ func (s Selection) analyzeGo(ctx context.Context, policy Policy) (map[string]goF
 		}
 		result := results[match.file]
 		if match.ambiguous {
-			result.symbolReason = "go_symbol_comparison_limited"
+			result.symbolReason = string(language) + "_symbol_comparison_limited"
 			results[match.file] = result
 			continue
 		}
 		for _, id := range ids {
+			rule := policy.Rule(language, id)
+			if id == MaxFileLines || !rule.Enabled {
+				continue
+			}
 			value, measured := match.function.values[id]
 			if !measured {
+				result.limitRule(id, match.function.bodyReason)
 				continue
 			}
 			var previous *int
 			if match.before != nil {
 				old, measured := match.before.values[id]
 				if !measured {
-					result.symbolReason = "go_symbol_comparison_limited"
+					reason := match.before.bodyReason
+					if reason == "" {
+						reason = string(language) + "_symbol_comparison_limited"
+					}
+					result.limitRule(id, reason)
 					continue
 				}
 				previous = &old
 			}
-			finding, ok := goMetricFinding(id, policy.Rule(Go, id), match.function.position, previous, value)
+			finding, ok := structuralMetricFinding(id, rule, match.function.position, previous, value)
 			if !ok {
 				continue
 			}
 			if len(result.findings) == maxAnalyzerFindingsPerFile {
-				result.symbolReason = "go_finding_limit"
+				result.symbolReason = string(language) + "_finding_limit"
 				break
 			}
 			finding.DeclaringType, finding.Symbol = match.function.owner, match.function.name
@@ -154,14 +199,14 @@ func (s Selection) analyzeGo(ctx context.Context, policy Policy) (map[string]goF
 	return results, ctx.Err()
 }
 
-var goMetricLabels = map[RuleID]string{
+var structuralMetricLabels = map[RuleID]string{
 	MaxFileLines: "Code lines in the file", MaxFunctionLines: "Code lines in the function", MaxCyclomaticComplexity: "Cyclomatic complexity",
 	MaxNestingDepth: "Control-flow nesting depth", MaxParameters: "Input parameters", MaxBooleanOperators: "Boolean operators in an expression",
 }
 
-func goMetricFinding(id RuleID, rule RuleSettings, position Range, base *int, head int) (Finding, bool) {
+func structuralMetricFinding(id RuleID, rule RuleSettings, position Range, base *int, head int) (Finding, bool) {
 	if !rule.Enabled || head <= rule.Threshold || base != nil && head <= *base {
 		return Finding{}, false
 	}
-	return measuredFinding(id, rule, position, goMetricLabels[id]+" exceeds the configured maximum", head, base), true
+	return measuredFinding(id, rule, position, structuralMetricLabels[id]+" exceeds the configured maximum", head, base), true
 }

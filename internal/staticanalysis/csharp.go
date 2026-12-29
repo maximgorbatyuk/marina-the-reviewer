@@ -1,0 +1,507 @@
+package staticanalysis
+
+import (
+	"context"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/dobbo-ca/gositter"
+	csharpgrammar "github.com/dobbo-ca/gositter/grammars/csharp"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
+)
+
+const (
+	maxCSharpSourceBytes = 1 << 20
+	maxCSharpTreeDepth   = 256
+	csharpParseStall     = 1024
+)
+
+var csharpScriptReference = regexp.MustCompile(`^#[\t ]*(r|load)[\t ]+"([^"\\\r\n]|\\[^\r\n])*"[\t ]*(//[^\r\n]*)?$`)
+
+type csharpScope struct {
+	namespace, owner, callable string
+	property                   gositter.Node
+}
+
+type csharpMetrics struct {
+	ctx      context.Context
+	source   string
+	sites    []treeMetricSite
+	tokens   []metricToken
+	topLevel []gositter.Node
+	reason   string
+}
+
+func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suffix string) (sourceMetrics, error) {
+	if err := ctx.Err(); err != nil {
+		return sourceMetrics{}, err
+	}
+	if source == nil || len(source.Content) > maxCSharpSourceBytes {
+		return sourceMetrics{reason: "structural_budget_limit"}, nil
+	}
+	if !utf8.ValidString(source.Content) {
+		return sourceMetrics{reason: "csharp_syntax_incomplete"}, nil
+	}
+	parser := gositter.NewParser()
+	if err := parser.SetLanguage(csharpgrammar.Language()); err != nil {
+		return sourceMetrics{}, err
+	}
+	// The parser checks forward progress. Bound its input because it cannot receive a context.
+	tree := parser.ParseBudget([]byte(source.Content), csharpParseStall)
+	if err := ctx.Err(); err != nil {
+		return sourceMetrics{}, err
+	}
+	if tree == nil {
+		return sourceMetrics{reason: "structural_budget_limit"}, nil
+	}
+	defer tree.Close()
+	root := tree.RootNode()
+	if root.Kind() != "compilation_unit" || root.HasError() && suffix != ".csx" {
+		return sourceMetrics{reason: "csharp_syntax_incomplete"}, nil
+	}
+	m := csharpMetrics{ctx: ctx, source: source.Content, tokens: []metricToken{}}
+	var scope csharpScope
+	for _, node := range root.Children(nil) {
+		if m.reason != "" || ctx.Err() != nil {
+			break
+		}
+		if node.IsError() && suffix == ".csx" && csharpScriptReferenceBlock(m.source, node) {
+			continue
+		}
+		if node.Kind() == "file_scoped_namespace_declaration" {
+			scope.namespace = m.codeName(node.ChildByFieldName("name"))
+		}
+		if node.Kind() == "global_statement" {
+			topLevelScope := scope
+			topLevelScope.callable = "top-level statements"
+			if csharpKind(node.NamedChild(0)) != "local_function_statement" {
+				m.topLevel = append(m.topLevel, node)
+			}
+			m.collect(node, topLevelScope, 1)
+			continue
+		}
+		m.collect(node, scope, 1)
+	}
+	if err := ctx.Err(); err != nil {
+		return sourceMetrics{}, err
+	}
+	if m.reason != "" {
+		return sourceMetrics{reason: m.reason}, nil
+	}
+	if len(m.topLevel) != 0 {
+		start := int(m.topLevel[0].StartByte())
+		end := int(m.topLevel[len(m.topLevel)-1].EndByte())
+		m.sites = append(m.sites, treeMetricSite{
+			functionMetrics: functionMetrics{name: "top-level statements", values: m.flowMetrics(0, m.topLevel...)},
+			start:           start, end: end, bodyStart: start, bodyEnd: end,
+		})
+	}
+	if m.reason != "" {
+		return sourceMetrics{reason: m.reason}, ctx.Err()
+	}
+	return finishTreeMetrics(ctx, source.Content, "", m.sites, m.tokens)
+}
+
+func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int) {
+	if m.reason != "" || m.ctx.Err() != nil || node.Kind() == "comment" {
+		return
+	}
+	if depth > maxCSharpTreeDepth {
+		m.reason = "structural_budget_limit"
+		return
+	}
+	if node.IsError() || node.IsMissing() {
+		m.reason = "csharp_syntax_incomplete"
+		return
+	}
+	kind := node.Kind()
+	if strings.HasPrefix(kind, "preproc_if") {
+		m.reason = "csharp_conditional_compilation"
+		return
+	}
+	if strings.HasPrefix(kind, "preproc_") {
+		return
+	}
+	if node.ChildCount() == 0 {
+		if node.StartByte() < node.EndByte() {
+			m.tokens = append(m.tokens, metricToken{start: int(node.StartByte()), end: int(node.EndByte())})
+		}
+		return
+	}
+	switch kind {
+	case "namespace_declaration":
+		scope.namespace = csharpQualified(scope.namespace, m.codeName(node.ChildByFieldName("name")))
+	case "class_declaration", "struct_declaration", "record_declaration", "interface_declaration", "enum_declaration":
+		declaredName := m.codeName(node.ChildByFieldName("name"))
+		name := declaredName
+		if arity := csharpTypeArity(node); arity != 0 {
+			name += "`" + strconv.Itoa(arity)
+		}
+		scope.owner = csharpQualified(scope.owner, name)
+		scope.callable = ""
+		if parameters := csharpChild(node, "parameter_list"); !parameters.IsNull() && declaredName != "" {
+			count, signature := m.signature(parameters, 0)
+			m.sites = append(m.sites, treeMetricSite{
+				functionMetrics: functionMetrics{
+					owner: csharpQualified(scope.namespace, scope.owner), name: declaredName, signature: signature,
+					values: map[RuleID]int{MaxParameters: count}, bodyReason: "csharp_primary_constructor_body_unavailable",
+				},
+				start: int(node.StartByte()), end: int(parameters.EndByte()),
+			})
+		}
+	case "property_declaration", "indexer_declaration", "event_declaration":
+		scope.property = node
+	}
+	if site, ok := m.functionSite(node, scope); ok {
+		m.sites = append(m.sites, site)
+		scope.callable = csharpQualified(scope.callable, site.name+"/"+site.signature)
+	}
+	for _, child := range node.Children(nil) {
+		m.collect(child, scope, depth+1)
+	}
+}
+
+func (m *csharpMetrics) functionSite(node gositter.Node, scope csharpScope) (treeMetricSite, bool) {
+	kind := node.Kind()
+	name := ""
+	var valueParameter bool
+	var body, initializer, parameters gositter.Node
+	switch kind {
+	case "method_declaration", "constructor_declaration", "destructor_declaration", "local_function_statement",
+		"operator_declaration", "conversion_operator_declaration", "lambda_expression", "anonymous_method_expression":
+		body = node.ChildByFieldName("body")
+		parameters = node.ChildByFieldName("parameters")
+		name = m.codeName(node.ChildByFieldName("name"))
+		switch kind {
+		case "constructor_declaration":
+			initializer = csharpChild(node, "constructor_initializer")
+			for _, child := range node.NamedChildren(nil) {
+				if child.Kind() == "modifier" && m.text(child) == "static" {
+					name = "static " + name
+					break
+				}
+			}
+		case "destructor_declaration":
+			name = "~" + name
+		case "operator_declaration":
+			name = "operator " + m.codeName(node.ChildByFieldName("operator"))
+		case "conversion_operator_declaration":
+			name = "operator " + m.codeName(node.ChildByFieldName("type"))
+		case "lambda_expression":
+			name = "lambda"
+		case "anonymous_method_expression":
+			name = "anonymous method"
+			body = csharpChild(node, "block")
+			parameters = csharpChild(node, "parameter_list")
+		case "method_declaration":
+			name = m.codeName(csharpChild(node, "explicit_interface_specifier")) + name
+		}
+	case "property_declaration", "indexer_declaration":
+		body = node.ChildByFieldName("value")
+		if csharpKind(body) != "arrow_expression_clause" {
+			return treeMetricSite{}, false
+		}
+		parameters = node.ChildByFieldName("parameters")
+		name = m.accessorOwner(node) + ".get"
+	case "accessor_declaration":
+		body = node.ChildByFieldName("body")
+		if scope.property.IsNull() {
+			return treeMetricSite{}, false
+		}
+		parameters = scope.property.ChildByFieldName("parameters")
+		accessor := m.codeName(node.ChildByFieldName("name"))
+		name = m.accessorOwner(scope.property) + "." + accessor
+		valueParameter = accessor == "set" || accessor == "init"
+	default:
+		return treeMetricSite{}, false
+	}
+	if body.IsNull() || name == "" {
+		return treeMetricSite{}, false
+	}
+	count, signature := m.signature(parameters, csharpTypeArity(node))
+	if valueParameter {
+		count++
+	}
+	start := int(body.StartByte())
+	bodies := []gositter.Node{body}
+	if !initializer.IsNull() {
+		start = int(initializer.StartByte())
+		bodies = append(bodies, initializer)
+	}
+	return treeMetricSite{
+		functionMetrics: functionMetrics{
+			owner: csharpQualified(scope.namespace, scope.owner), name: name, signature: signature, parent: scope.callable,
+			closure: kind == "lambda_expression" || kind == "anonymous_method_expression" || kind == "local_function_statement",
+			values:  m.flowMetrics(count, bodies...),
+		},
+		start: int(node.StartByte()), end: int(node.EndByte()), bodyStart: start, bodyEnd: int(body.EndByte()),
+	}, true
+}
+
+func (m *csharpMetrics) accessorOwner(node gositter.Node) string {
+	if node.Kind() == "indexer_declaration" {
+		return "this[]"
+	}
+	return m.codeName(csharpChild(node, "explicit_interface_specifier")) + m.codeName(node.ChildByFieldName("name"))
+}
+
+func csharpQualified(owner, name string) string {
+	if owner == "" || name == "" {
+		return owner + name
+	}
+	return owner + "." + name
+}
+
+func (m *csharpMetrics) signature(parameters gositter.Node, arity int) (int, string) {
+	var signature strings.Builder
+	signature.WriteString(strconv.Itoa(arity))
+	count := 0
+	add := func(kind string, parameterType gositter.Node) {
+		count++
+		signature.WriteByte(':')
+		signature.WriteString(kind)
+		m.writeCSharpTokens(&signature, parameterType, true, 0)
+	}
+	if csharpKind(parameters) == "implicit_parameter" {
+		add("value", gositter.Node{})
+	} else if !parameters.IsNull() {
+		for _, child := range parameters.Children(nil) {
+			switch child.Kind() {
+			case "parameter":
+				kind := "value"
+				for _, modifier := range child.NamedChildren(nil) {
+					if modifier.Kind() == "modifier" {
+						switch m.text(modifier) {
+						case "ref", "out", "in":
+							kind = "reference"
+						}
+					}
+				}
+				add(kind, child.ChildByFieldName("type"))
+			case "params":
+				// The grammar exposes the final params argument on the parameter list.
+				add("value", parameters.ChildByFieldName("type"))
+			}
+		}
+	}
+	return count, review.Hash(signature.String())
+}
+
+func csharpTypeArity(node gositter.Node) int {
+	list := csharpChild(node, "type_parameter_list")
+	if list.IsNull() {
+		return 0
+	}
+	count := 0
+	for _, child := range list.NamedChildren(nil) {
+		if child.Kind() == "type_parameter" {
+			count++
+		}
+	}
+	return count
+}
+
+func csharpKind(node gositter.Node) string {
+	if node.IsNull() {
+		return ""
+	}
+	return node.Kind()
+}
+
+func csharpChild(node gositter.Node, kind string) gositter.Node {
+	for _, child := range node.NamedChildren(nil) {
+		if child.Kind() == kind {
+			return child
+		}
+	}
+	return gositter.Node{}
+}
+
+func (m *csharpMetrics) text(node gositter.Node) string {
+	return m.source[node.StartByte():node.EndByte()]
+}
+
+func (m *csharpMetrics) codeName(node gositter.Node) string {
+	var name strings.Builder
+	m.writeCSharpTokens(&name, node, false, 0)
+	return name.String()
+}
+
+func (m *csharpMetrics) writeCSharpTokens(out *strings.Builder, node gositter.Node, signature bool, depth int) {
+	if node.IsNull() || node.Kind() == "comment" || m.ctx.Err() != nil {
+		return
+	}
+	if depth > maxCSharpTreeDepth {
+		m.reason = "structural_budget_limit"
+		return
+	}
+	if node.ChildCount() == 0 {
+		spelling := m.text(node)
+		if signature {
+			out.WriteString(strconv.Itoa(len(spelling)))
+			out.WriteByte('.')
+		}
+		out.WriteString(spelling)
+		return
+	}
+	for _, child := range node.Children(nil) {
+		m.writeCSharpTokens(out, child, signature, depth+1)
+	}
+}
+
+func csharpScriptReferenceBlock(source string, node gositter.Node) bool {
+	start, end := int(node.StartByte()), int(node.EndByte())
+	lineStart := strings.LastIndexByte(source[:start], '\n') + 1
+	if strings.Trim(source[lineStart:start], " \t") != "" {
+		return false
+	}
+	if remainingLine, _, _ := strings.Cut(source[end:], "\n"); strings.Trim(remainingLine, " \t\r") != "" && !strings.HasPrefix(strings.TrimLeft(remainingLine, " \t"), "//") {
+		return false
+	}
+	var directive bool
+	for line := range strings.SplitSeq(source[start:end], "\n") {
+		line = strings.Trim(line, " \t\r")
+		if line == "" || strings.HasPrefix(line, "//") {
+			continue
+		}
+		if !csharpScriptReference.MatchString(line) {
+			return false
+		}
+		directive = true
+	}
+	return directive
+}
+
+type csharpFlow struct {
+	complexity, nesting, booleanOperators int
+}
+
+func (m *csharpMetrics) flowMetrics(parameters int, bodies ...gositter.Node) map[RuleID]int {
+	flow := csharpFlow{complexity: 1}
+	for _, body := range bodies {
+		m.measureFlow(body, &flow, nil, 0, 0, false)
+	}
+	return map[RuleID]int{
+		MaxParameters: parameters, MaxCyclomaticComplexity: flow.complexity,
+		MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleanOperators,
+	}
+}
+
+func (m *csharpMetrics) measureFlow(node gositter.Node, flow *csharpFlow, logical *int, nesting, depth int, elseIf bool) {
+	if m.reason != "" || m.ctx.Err() != nil {
+		return
+	}
+	if depth > maxCSharpTreeDepth {
+		m.reason = "structural_budget_limit"
+		return
+	}
+	kind := node.Kind()
+	var alternative gositter.Node
+	switch kind {
+	case "lambda_expression", "anonymous_method_expression", "local_function_statement", "class_declaration", "struct_declaration", "record_declaration":
+		return
+	case "if_statement":
+		flow.complexity++
+		if !elseIf {
+			nesting++
+		}
+		alternative = node.ChildByFieldName("alternative")
+	case "for_statement", "foreach_statement", "while_statement", "do_statement", "catch_clause", "conditional_expression":
+		flow.complexity++
+		nesting++
+	case "switch_statement", "switch_expression":
+		nesting++
+	case "switch_section":
+		children := node.Children(nil)
+		for i, child := range children {
+			if child.Kind() == "case" && !csharpUnguardedCatchAll(children[i+1:], ":") {
+				flow.complexity++
+			}
+		}
+	case "switch_expression_arm":
+		if !csharpUnguardedCatchAll(node.Children(nil), "=>") {
+			flow.complexity++
+		}
+	case "when_clause", "catch_filter_clause":
+		flow.complexity++
+	}
+	if csharpSharesLogicalExpression(kind) {
+		if logical == nil {
+			logical = new(int)
+		}
+		if kind == "binary_expression" {
+			switch csharpKind(node.ChildByFieldName("operator")) {
+			case "&&", "||":
+				flow.complexity++
+				*logical++
+				flow.booleanOperators = max(flow.booleanOperators, *logical)
+			}
+		}
+	} else {
+		logical = nil
+	}
+	flow.nesting = max(flow.nesting, nesting)
+	for _, child := range node.Children(nil) {
+		continued := !alternative.IsNull() && child.Equals(alternative) && child.Kind() == "if_statement"
+		m.measureFlow(child, flow, logical, nesting, depth+1, continued)
+	}
+}
+
+func csharpUnguardedCatchAll(children []gositter.Node, delimiter string) bool {
+	var matched bool
+	for _, child := range children {
+		switch child.Kind() {
+		case "comment":
+			continue
+		case delimiter:
+			return matched
+		}
+		if matched {
+			return false
+		}
+		matched = csharpCatchAllPattern(child)
+		if !matched {
+			return false
+		}
+	}
+	return false
+}
+
+func csharpCatchAllPattern(node gositter.Node) bool {
+	for range maxCSharpTreeDepth {
+		switch csharpKind(node) {
+		case "discard", "var_pattern":
+			return true
+		case "declaration_pattern":
+			return csharpKind(node.ChildByFieldName("type")) == "implicit_type" && csharpKind(node.ChildByFieldName("name")) == "identifier"
+		case "parenthesized_pattern":
+			var pattern gositter.Node
+			for _, child := range node.NamedChildren(nil) {
+				if child.Kind() == "comment" {
+					continue
+				}
+				if !pattern.IsNull() {
+					return false
+				}
+				pattern = child
+			}
+			node = pattern
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func csharpSharesLogicalExpression(kind string) bool {
+	switch kind {
+	case "binary_expression", "parenthesized_expression", "prefix_unary_expression", "postfix_unary_expression", "cast_expression",
+		"assignment_expression", "member_access_expression", "element_access_expression", "conditional_access_expression", "invocation_expression",
+		"is_pattern_expression", "is_expression", "as_expression", "await_expression", "checked_expression":
+		return true
+	default:
+		return false
+	}
+}

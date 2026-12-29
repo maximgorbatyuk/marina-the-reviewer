@@ -129,33 +129,33 @@ func goSignature(sections [3][]goSignatureField) string {
 	return signature.String()
 }
 
-type goTokenSpan struct {
+type metricHashSpan struct {
 	start, end int
 	result     *string
 }
 
-type goTokenHash struct {
-	span   goTokenSpan
+type metricSpanDigest struct {
+	span   metricHashSpan
 	digest hash.Hash
 }
 
-type goSpanHashes struct {
-	pending []goTokenSpan
-	open    []goTokenHash
+type metricSpanHashes struct {
+	pending []metricHashSpan
+	open    []metricSpanDigest
 	nested  string
 }
 
-func goSpan(file *token.File, node ast.Node, result *string) goTokenSpan {
-	return goTokenSpan{file.Offset(node.Pos()), file.Offset(node.End()), result}
+func goSpan(file *token.File, node ast.Node, result *string) metricHashSpan {
+	return metricHashSpan{file.Offset(node.Pos()), file.Offset(node.End()), result}
 }
 
-func (hashes *goSpanHashes) sort() {
-	slices.SortFunc(hashes.pending, func(a, b goTokenSpan) int {
+func (hashes *metricSpanHashes) sort() {
+	slices.SortFunc(hashes.pending, func(a, b metricHashSpan) int {
 		return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(b.end, a.end))
 	})
 }
 
-func (hashes *goSpanHashes) closeAt(offset int) {
+func (hashes *metricSpanHashes) closeAt(offset int) {
 	for len(hashes.open) > 0 && hashes.open[len(hashes.open)-1].span.end <= offset {
 		last := hashes.open[len(hashes.open)-1]
 		hashes.open = hashes.open[:len(hashes.open)-1]
@@ -163,29 +163,29 @@ func (hashes *goSpanHashes) closeAt(offset int) {
 		*last.span.result = identity
 		if len(hashes.open) > 0 {
 			// Folding a nested identity avoids hashing its tokens again for every enclosing span.
-			writeGoHashToken(hashes.open[len(hashes.open)-1].digest, hashes.nested, identity)
+			writeMetricHashToken(hashes.open[len(hashes.open)-1].digest, hashes.nested, identity)
 		}
 	}
 }
 
-func (hashes *goSpanHashes) writeAt(offset int, kind, literal string, semicolons int) {
+func (hashes *metricSpanHashes) writeAt(offset int, kind, literal string, semicolons int) {
 	if len(hashes.open) > 0 {
 		for range semicolons {
-			writeGoHashToken(hashes.open[len(hashes.open)-1].digest, ";", "")
+			writeMetricHashToken(hashes.open[len(hashes.open)-1].digest, ";", "")
 		}
 	}
 	for len(hashes.pending) > 0 && hashes.pending[0].start == offset {
-		hashes.open = append(hashes.open, goTokenHash{hashes.pending[0], sha256.New()})
+		hashes.open = append(hashes.open, metricSpanDigest{hashes.pending[0], sha256.New()})
 		hashes.pending = hashes.pending[1:]
 	}
 	if len(hashes.open) > 0 {
-		writeGoHashToken(hashes.open[len(hashes.open)-1].digest, kind, literal)
+		writeMetricHashToken(hashes.open[len(hashes.open)-1].digest, kind, literal)
 	}
 }
 
 func scanGoMetrics(ctx context.Context, source string, physical *token.File, sites []goMetricSite) ([]int, error) {
-	bodies := goSpanHashes{pending: make([]goTokenSpan, len(sites)), nested: "nested body"}
-	types := goSpanHashes{nested: "nested type"}
+	bodies := metricSpanHashes{pending: make([]metricHashSpan, len(sites)), nested: "nested body"}
+	types := metricSpanHashes{nested: "nested type"}
 	for i := range sites {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -245,26 +245,26 @@ func scanGoMetrics(ctx context.Context, source string, physical *token.File, sit
 
 func markGoCodeLines(lines []int, line int, kind token.Token, literal string) []int {
 	if kind != token.STRING || !strings.Contains(literal, "\n") {
-		return markGoCodeLine(lines, line)
+		return markCodeLine(lines, line)
 	}
 	// A raw literal contributes its nonblank physical lines, including text that looks like comments.
 	for fragment := range strings.SplitSeq(literal, "\n") {
 		if strings.TrimSpace(fragment) != "" {
-			lines = markGoCodeLine(lines, line)
+			lines = markCodeLine(lines, line)
 		}
 		line++
 	}
 	return lines
 }
 
-func markGoCodeLine(lines []int, line int) []int {
+func markCodeLine(lines []int, line int) []int {
 	if len(lines) == 0 || lines[len(lines)-1] < line {
 		return append(lines, line)
 	}
 	return lines
 }
 
-func writeGoHashToken(digest hash.Hash, kind, literal string) {
+func writeMetricHashToken(digest hash.Hash, kind, literal string) {
 	_, _ = io.WriteString(digest, kind)
 	_, _ = io.WriteString(digest, "\x00")
 	_, _ = io.WriteString(digest, literal)

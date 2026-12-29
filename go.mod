@@ -9,8 +9,14 @@ require (
 	github.com/charmbracelet/x/ansi v0.11.9
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/creack/pty v1.1.24
+	github.com/dobbo-ca/gositter v0.2.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+	github.com/xo/transit v0.15.1
+	github.com/xo/transit/grammars/java v0.15.1
+	github.com/xo/transit/grammars/javascript v0.15.1
+	github.com/xo/transit/grammars/rust v0.15.1
+	github.com/xo/transit/grammars/typescript v0.15.1
 	golang.org/x/mod v0.42.0
 	golang.org/x/sys v0.49.0
 	golang.org/x/text v0.14.0

@@ -1,0 +1,280 @@
+package staticanalysis
+
+import (
+	"context"
+	"strconv"
+	"strings"
+
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
+	"github.com/xo/transit"
+	javagrammar "github.com/xo/transit/grammars/java"
+)
+
+func parseJavaMetrics(ctx context.Context, source *review.SourceSnapshot, _ string) (sourceMetrics, error) {
+	if err := ctx.Err(); err != nil {
+		return sourceMetrics{}, err
+	}
+	if source == nil || len(source.Content) > maxTreeSourceBytes {
+		return sourceMetrics{reason: "structural_source_limit"}, nil
+	}
+	input, ok := translateJavaSource(ctx, source.Content)
+	if !ok {
+		return sourceMetrics{reason: "java_unicode_incomplete"}, ctx.Err()
+	}
+	tree, reason, err := parseTransitTree(ctx, javagrammar.Language(), input.data)
+	if tree == nil {
+		return sourceMetrics{reason: reason}, err
+	}
+	defer tree.Close()
+	root := tree.RootNode()
+	tokens, err := transitMetricTokens(ctx, root, javaComment)
+	if err != nil {
+		return sourceMetrics{}, err
+	}
+	if tokens == nil {
+		return sourceMetrics{reason: "structural_budget_limit"}, nil
+	}
+	for i := range tokens {
+		if err := ctx.Err(); err != nil {
+			return sourceMetrics{}, err
+		}
+		token := &tokens[i]
+		translated := input.data[token.start:token.end]
+		token.start, token.end = input.originalOffset(token.start), input.originalOffset(token.end)
+		if token.start > token.end || token.end > len(source.Content) {
+			return sourceMetrics{reason: "invalid_syntax_range"}, nil
+		}
+		if string(translated) != source.Content[token.start:token.end] {
+			token.spelling = string(translated)
+		}
+	}
+	sites, ok := javaMetricSites(ctx, root, input)
+	if !ok {
+		return sourceMetrics{reason: "structural_budget_limit"}, ctx.Err()
+	}
+	return finishTreeMetrics(ctx, source.Content, javaPackageName(ctx, root, input.data), sites, tokens)
+}
+
+func javaPackageName(ctx context.Context, root transit.Node, input []byte) string {
+	for node := range root.NamedChildren() {
+		if ctx.Err() != nil {
+			return ""
+		}
+		if node.Kind() == "package_declaration" {
+			for child := range node.NamedChildren() {
+				if child.Kind() == "identifier" || child.Kind() == "scoped_identifier" {
+					return javaSignaturePart(ctx, child, input)
+				}
+			}
+			break
+		}
+	}
+	return ""
+}
+
+func javaComment(kind string) bool { return kind == "line_comment" || kind == "block_comment" }
+
+type javaMetricScope struct {
+	owner, enclosing string
+	recordParameters transit.Node
+	isRecord         bool
+}
+
+func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalInput) ([]treeMetricSite, bool) {
+	var sites []treeMetricSite
+	var walk func(transit.Node, javaMetricScope, int) bool
+	walk = func(node transit.Node, scope javaMetricScope, depth int) bool {
+		if ctx.Err() != nil || depth > maxTreeDepth {
+			return false
+		}
+		kind := node.Kind()
+		switch kind {
+		case "class_declaration", "interface_declaration", "record_declaration", "enum_declaration", "annotation_type_declaration", "enum_constant":
+			if name, ok := node.ChildByFieldName("name"); ok {
+				scope.owner = javaQualifiedName(scope.owner, name.Text(input.data))
+			}
+			scope.recordParameters, scope.isRecord = node.ChildByFieldName("parameters")
+		case "method_declaration", "constructor_declaration", "compact_constructor_declaration", "lambda_expression":
+			body, hasBody := node.ChildByFieldName("body")
+			if hasBody {
+				name := "lambda"
+				if declared, ok := node.ChildByFieldName("name"); ok {
+					name = declared.Text(input.data)
+				}
+				parameters, ok := node.ChildByFieldName("parameters")
+				if kind == "compact_constructor_declaration" {
+					parameters, ok = scope.recordParameters, scope.isRecord
+				}
+				count, signature := 0, ""
+				if ok {
+					count, signature = javaParameterSignature(ctx, parameters, input.data)
+				}
+				complexity, nesting, booleans := measureJavaFlow(ctx, body)
+				sites = append(sites, treeMetricSite{
+					functionMetrics: functionMetrics{
+						owner: scope.owner, name: name, signature: signature, parent: scope.enclosing, closure: kind == "lambda_expression",
+						values: map[RuleID]int{MaxParameters: count, MaxCyclomaticComplexity: complexity, MaxNestingDepth: nesting, MaxBooleanOperators: booleans},
+					},
+					start: input.originalOffset(node.StartByte()), end: input.originalOffset(node.EndByte()),
+					bodyStart: input.originalOffset(body.StartByte()), bodyEnd: input.originalOffset(body.EndByte()),
+				})
+				scope.enclosing = review.Hash(scope.enclosing + "\x00" + scope.owner + "\x00" + name + "\x00" + signature)
+			}
+		}
+		for child := range node.NamedChildren() {
+			childScope := scope
+			if kind == "object_creation_expression" && child.Kind() == "class_body" {
+				childScope.owner = javaQualifiedName(scope.owner, "anonymous")
+				childScope.isRecord = false
+			}
+			if !walk(child, childScope, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	ok := walk(root, javaMetricScope{}, 0)
+	return sites, ok
+}
+
+func javaQualifiedName(owner, name string) string {
+	if owner == "" {
+		return name
+	}
+	return owner + "." + name
+}
+
+func javaParameterSignature(ctx context.Context, parameters transit.Node, source []byte) (int, string) {
+	if parameters.Kind() == "identifier" {
+		return 1, review.Hash("1:?")
+	}
+	var signature strings.Builder
+	count := 0
+	for parameter := range parameters.NamedChildren() {
+		if ctx.Err() != nil {
+			return 0, ""
+		}
+		var spelling string
+		switch parameter.Kind() {
+		case "identifier":
+			spelling = "?"
+		case "formal_parameter":
+			if typ, ok := parameter.ChildByFieldName("type"); ok {
+				spelling = javaSignaturePart(ctx, typ, source)
+			}
+			if dimensions, ok := parameter.ChildByFieldName("dimensions"); ok {
+				spelling += javaSignaturePart(ctx, dimensions, source)
+			}
+		case "spread_parameter":
+			for child := range parameter.NamedChildren() {
+				if !javaSignatureIgnored(child.Kind()) && child.Kind() != "modifiers" && child.Kind() != "variable_declarator" {
+					spelling = javaSignaturePart(ctx, child, source) + "[]"
+					break
+				}
+			}
+		default:
+			continue
+		}
+		signature.WriteString(strconv.Itoa(len(spelling)))
+		signature.WriteByte(':')
+		signature.WriteString(spelling)
+		count++
+	}
+	return count, review.Hash(signature.String())
+}
+
+func javaSignaturePart(ctx context.Context, node transit.Node, source []byte) string {
+	var name strings.Builder
+	var write func(transit.Node)
+	write = func(node transit.Node) {
+		if ctx.Err() != nil || javaSignatureIgnored(node.Kind()) {
+			return
+		}
+		if node.ChildCount() == 0 {
+			name.Write(source[node.StartByte():node.EndByte()])
+			return
+		}
+		for child := range node.Children() {
+			write(child)
+			if ctx.Err() != nil {
+				return
+			}
+		}
+	}
+	write(node)
+	return name.String()
+}
+
+func javaSignatureIgnored(kind string) bool {
+	return javaComment(kind) || kind == "annotation" || kind == "marker_annotation"
+}
+
+func measureJavaFlow(ctx context.Context, body transit.Node) (complexity, depth, booleans int) {
+	complexity = 1
+	var visit func(transit.Node, int, *int, bool)
+	visit = func(node transit.Node, nesting int, expression *int, continuation bool) {
+		if ctx.Err() != nil {
+			return
+		}
+		kind := node.Kind()
+		if kind == "lambda_expression" || kind == "class_body" || kind == "enum_body" || kind == "interface_body" || kind == "annotation_type_body" {
+			return
+		}
+		var count int
+		if javaExpression(kind) {
+			if expression == nil {
+				expression = &count
+			}
+		} else {
+			expression = nil
+		}
+		switch kind {
+		case "if_statement", "for_statement", "enhanced_for_statement", "while_statement", "do_statement", "ternary_expression", "catch_clause":
+			complexity++
+			if !continuation {
+				nesting++
+			}
+		case "switch_expression", "try_statement", "try_with_resources_statement", "synchronized_statement":
+			nesting++
+		case "switch_label":
+			if first, ok := node.Child(0); ok && first.Kind() == "case" {
+				complexity++
+			}
+		case "guard":
+			complexity++
+		case "binary_expression":
+			if operator, ok := node.ChildByFieldName("operator"); ok && (operator.Kind() == "&&" || operator.Kind() == "||") {
+				complexity++
+				*expression++
+				booleans = max(booleans, *expression)
+			}
+		}
+		depth = max(depth, nesting)
+		var alternative, index transit.Node
+		var hasAlternative, hasIndex bool
+		switch kind {
+		case "if_statement":
+			alternative, hasAlternative = node.ChildByFieldName("alternative")
+		case "array_access":
+			index, hasIndex = node.ChildByFieldName("index")
+		}
+		for child := range node.NamedChildren() {
+			if ctx.Err() != nil {
+				return
+			}
+			childExpression := expression
+			if kind == "ternary_expression" || kind == "switch_expression" || hasIndex && child.Equal(index) {
+				childExpression = nil
+			}
+			sharedDepth := kind == "if_statement" && hasAlternative && child.Equal(alternative) ||
+				(kind == "try_statement" || kind == "try_with_resources_statement") && child.Kind() == "catch_clause"
+			visit(child, nesting, childExpression, sharedDepth)
+		}
+	}
+	visit(body, 0, nil, false)
+	return complexity, depth, booleans
+}
+
+func javaExpression(kind string) bool {
+	return strings.HasSuffix(kind, "_expression") || kind == "method_invocation" || kind == "field_access" || kind == "array_access"
+}

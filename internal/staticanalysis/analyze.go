@@ -4,6 +4,7 @@ package staticanalysis
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
@@ -123,8 +124,8 @@ func RulesForLanguage(language Language) []RuleID {
 		return nil
 	}
 	ids := formattingRuleIDs()
-	if language == Go {
-		ids = append(ids, goMetricRuleIDs()...)
+	if _, exists := structuralAdapters[language]; exists {
+		ids = append(ids, structuralRuleIDs()...)
 	}
 	return ids
 }
@@ -186,12 +187,20 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 		result.Policy, result.PolicySha256 = &policy, policy.Hash()
 		result.Analyzers = append(result.Analyzers, "text-formatting/v1")
 	}
-	goFiles, err := s.analyzeGo(ctx, policy)
-	if err != nil {
-		return Result{}, err
-	}
-	if len(goFiles) > 0 {
-		result.Analyzers = append(result.Analyzers, "go-ast/v1")
+	structuralFiles := map[string]structuralFileResult{}
+	for _, language := range SupportedLanguages() {
+		adapter, exists := structuralAdapters[language]
+		if !exists {
+			continue
+		}
+		files, err := s.analyzeLanguage(ctx, policy, language, adapter.parse)
+		if err != nil {
+			return Result{}, err
+		}
+		if len(files) != 0 {
+			maps.Copy(structuralFiles, files)
+			result.Analyzers = append(result.Analyzers, adapter.identity)
+		}
 	}
 	unsupported := 0
 	for _, selection := range s.files {
@@ -213,8 +222,8 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 			if !complete {
 				textReason = "limited_text_comparison"
 			}
-			goFile := goFiles[coverage.Path]
-			findings = append(findings, goFile.findings...)
+			structure := structuralFiles[coverage.Path]
+			findings = append(findings, structure.findings...)
 			violations := map[RuleID]bool{}
 			for _, finding := range findings {
 				finding.Path, finding.Source, finding.Language = coverage.Path, "static", coverage.Language
@@ -224,11 +233,13 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 			for _, id := range formattingRuleIDs() {
 				coverage.addRule(id, policy, violations[id], textReason)
 			}
-			if coverage.Language == Go {
-				for _, id := range goMetricRuleIDs() {
-					reason := goFile.symbolReason
+			if _, exists := structuralAdapters[coverage.Language]; exists {
+				for _, id := range structuralRuleIDs() {
+					reason := structure.symbolReason
 					if id == MaxFileLines {
-						reason = goFile.fileReason
+						reason = structure.fileReason
+					} else if reason == "" {
+						reason = structure.ruleReasons[id]
 					}
 					coverage.addRule(id, policy, violations[id], reason)
 				}

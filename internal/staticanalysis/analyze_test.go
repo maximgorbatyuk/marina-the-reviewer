@@ -40,13 +40,16 @@ func TestStaticUnsupportedLanguage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != Complete || result.CheckedFiles != 1 || len(result.Findings) != 0 || len(result.Coverage) != 4 {
+	if result.Status != Partial || result.CheckedFiles != 1 || len(result.Findings) != 0 || len(result.Coverage) != 4 {
 		t.Fatalf("unexpected static coverage: %+v", result)
 	}
-	reasons := map[string]string{"deleted.rs": "deleted_source", "into.java": "", "out.py": "unsupported_language", "unknown.py": "unsupported_language"}
+	reasons := map[string]string{"deleted.rs": "deleted_source", "into.java": "java_base_unavailable", "out.py": "unsupported_language", "unknown.py": "unsupported_language"}
 	for _, entry := range result.Coverage {
-		if reason, ok := reasons[entry.Path]; !ok || reason != entry.Reason || entry.Reason != "" && len(entry.Rules) != 0 {
+		if reason, ok := reasons[entry.Path]; !ok || reason != entry.Reason || entry.Path != "into.java" && len(entry.Rules) != 0 {
 			t.Fatalf("incorrect coverage: %+v", entry)
+		}
+		if entry.Path == "into.java" && (len(entry.Rules) != len(RulesForLanguage(Java)) || entry.Rules[0].Status != "passed" || entry.Rules[4].Status != "limited") {
+			t.Fatalf("incompatible Base affected text-only coverage: %+v", entry)
 		}
 	}
 	snapshot.Files[0].NewPath = "tampered.go"

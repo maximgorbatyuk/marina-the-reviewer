@@ -1,8 +1,11 @@
 package staticanalysis
 
 import (
+	"context"
 	"slices"
 	"strings"
+
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
 // Language uses the same identifier in configuration and reports.
@@ -17,6 +20,22 @@ const (
 	Rust       Language = "rust"
 	TypeScript Language = "typescript"
 )
+
+type structuralAdapter struct {
+	identity string
+	parse    func(context.Context, *review.SourceSnapshot, string) (sourceMetrics, error)
+}
+
+var structuralAdapters = map[Language]structuralAdapter{
+	CSharp: {"csharp-cst/v1", parseCSharpMetrics},
+	Go: {"go-ast/v1", func(ctx context.Context, source *review.SourceSnapshot, _ string) (sourceMetrics, error) {
+		return parseGoMetrics(ctx, source)
+	}},
+	Java:       {"java-cst/v1", parseJavaMetrics},
+	JavaScript: {"javascript-cst/v1", parseJavaScriptMetrics},
+	Rust:       {"rust-cst/v1", parseRustMetrics},
+	TypeScript: {"typescript-cst/v1", parseTypeScriptMetrics},
+}
 
 // Compound file extensions must take priority over shorter suffixes.
 var languageSuffixes = [...]struct {

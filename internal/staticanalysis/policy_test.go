@@ -120,7 +120,7 @@ severity.%[1]s = "error"
 		})
 	}
 	wantFormatting := []RuleID{MaxLineLength, TrailingWhitespace, MaxConsecutiveBlankLines, MissingFinalNewline}
-	if !reflect.DeepEqual(goMetricRuleIDs(), wantMetrics) || !reflect.DeepEqual(formattingRuleIDs(), wantFormatting) ||
+	if !reflect.DeepEqual(structuralRuleIDs(), wantMetrics) || !reflect.DeepEqual(formattingRuleIDs(), wantFormatting) ||
 		!reflect.DeepEqual(RuleIDs(), append(wantFormatting, wantMetrics...)) {
 		t.Fatal("rule scopes do not partition the registered rules in order")
 	}

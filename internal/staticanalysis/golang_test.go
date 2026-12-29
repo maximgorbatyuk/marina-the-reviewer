@@ -216,7 +216,7 @@ func complexKey(m map[bool]bool, a, b, c, d, e bool) bool {
 		function := result.functions[i]
 		assertGoMetric(t, function, MaxBooleanOperators, want.operators)
 		assertGoMetric(t, function, MaxCyclomaticComplexity, want.complexity)
-		_, found := goMetricFinding(MaxBooleanOperators, policy, function.position, nil, function.values[MaxBooleanOperators])
+		_, found := structuralMetricFinding(MaxBooleanOperators, policy, function.position, nil, function.values[MaxBooleanOperators])
 		if found != want.finding {
 			t.Errorf("%s: default policy finding = %t, want %t", function.name, found, want.finding)
 		}
@@ -272,7 +272,7 @@ func sections(a, b struct{x int;y string}, c string, d int) (e int) { return }
 	})
 }
 
-func mustGoMetrics(t *testing.T, source string) goSourceMetrics {
+func mustGoMetrics(t *testing.T, source string) sourceMetrics {
 	t.Helper()
 	result, err := parseGoMetrics(t.Context(), &review.SourceSnapshot{Path: "sample.go", Content: source})
 	if err != nil || !result.complete {
@@ -281,7 +281,7 @@ func mustGoMetrics(t *testing.T, source string) goSourceMetrics {
 	return result
 }
 
-func assertGoMetric(t *testing.T, function goFunctionMetrics, rule RuleID, want int) {
+func assertGoMetric(t *testing.T, function functionMetrics, rule RuleID, want int) {
 	t.Helper()
 	if got, ok := function.values[rule]; !ok || got != want {
 		t.Errorf("%s: got %s=%d (present=%t), want %d", function.name, rule, got, ok, want)

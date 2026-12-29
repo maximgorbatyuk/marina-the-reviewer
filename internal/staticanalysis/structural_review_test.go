@@ -4,7 +4,7 @@ import "testing"
 
 func TestStaticGoMetricBoundaries(t *testing.T) {
 	low, exact, high, higher := 2, 3, 4, 5
-	for _, id := range goMetricRuleIDs() {
+	for _, id := range structuralRuleIDs() {
 		t.Run(string(id), func(t *testing.T) {
 			for _, tc := range []struct {
 				name     string
@@ -23,7 +23,7 @@ func TestStaticGoMetricBoundaries(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					setting := RuleSettings{Enabled: !tc.disabled, Severity: Warning, Threshold: exact}
-					finding, ok := goMetricFinding(id, setting, Range{StartLine: 1, StartColumn: 1, EndLine: 4, EndColumn: 2}, tc.base, tc.head)
+					finding, ok := structuralMetricFinding(id, setting, Range{StartLine: 1, StartColumn: 1, EndLine: 4, EndColumn: 2}, tc.base, tc.head)
 					if ok != tc.want {
 						t.Fatalf("finding = %t, want %t", ok, tc.want)
 					}

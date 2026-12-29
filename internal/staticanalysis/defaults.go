@@ -12,6 +12,6 @@ const (
 	maximumRuleThreshold            = 1<<31 - 1
 	defaultFormattingEnabled        = true
 	defaultFormattingSeverity       = Info
-	defaultGoMetricEnabled          = true
-	defaultGoMetricSeverity         = Warning
+	defaultStructuralMetricEnabled  = true
+	defaultStructuralMetricSeverity = Warning
 )

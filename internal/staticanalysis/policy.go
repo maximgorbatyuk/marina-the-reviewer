@@ -62,7 +62,7 @@ type ruleGroup uint8
 
 const (
 	formattingRule ruleGroup = iota
-	goMetricRule
+	structuralRule
 )
 
 type ruleDefinition struct {
@@ -114,62 +114,62 @@ var ruleDefinitions = [...]ruleDefinition{
 	},
 	{
 		id:          MaxFileLines,
-		group:       goMetricRule,
+		group:       structuralRule,
 		description: "Maximum lines of code in a file.",
 		bound:       UpperBound,
 		maximum:     maximumRuleThreshold,
 		defaultValue: RuleSettings{
-			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxFileLines,
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxFileLines,
 		},
 	},
 	{
 		id:          MaxFunctionLines,
-		group:       goMetricRule,
+		group:       structuralRule,
 		description: "Maximum lines of code in a function.",
 		bound:       UpperBound,
 		maximum:     maximumRuleThreshold,
 		defaultValue: RuleSettings{
-			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxFunctionLines,
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxFunctionLines,
 		},
 	},
 	{
 		id:          MaxCyclomaticComplexity,
-		group:       goMetricRule,
+		group:       structuralRule,
 		description: "Maximum cyclomatic complexity of a function.",
 		bound:       UpperBound,
 		maximum:     maximumRuleThreshold,
 		defaultValue: RuleSettings{
-			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxCyclomaticComplexity,
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxCyclomaticComplexity,
 		},
 	},
 	{
 		id:          MaxNestingDepth,
-		group:       goMetricRule,
+		group:       structuralRule,
 		description: "Maximum nesting depth of control structures in a function.",
 		bound:       UpperBound,
 		maximum:     maximumRuleThreshold,
 		defaultValue: RuleSettings{
-			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxNestingDepth,
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxNestingDepth,
 		},
 	},
 	{
 		id:          MaxParameters,
-		group:       goMetricRule,
+		group:       structuralRule,
 		description: "Maximum input parameters of a function.",
 		bound:       UpperBound,
 		maximum:     maximumRuleThreshold,
 		defaultValue: RuleSettings{
-			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxParameters,
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxParameters,
 		},
 	},
 	{
 		id:          MaxBooleanOperators,
-		group:       goMetricRule,
+		group:       structuralRule,
 		description: "Maximum boolean operators in one expression.",
 		bound:       UpperBound,
 		maximum:     maximumRuleThreshold,
 		defaultValue: RuleSettings{
-			Enabled: defaultGoMetricEnabled, Severity: defaultGoMetricSeverity, Threshold: defaultMaxBooleanOperators,
+			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxBooleanOperators,
 		},
 	},
 }
@@ -198,7 +198,7 @@ func RuleIDs() []RuleID {
 
 func formattingRuleIDs() []RuleID { return ruleIDsInGroup(formattingRule) }
 
-func goMetricRuleIDs() []RuleID { return ruleIDsInGroup(goMetricRule) }
+func structuralRuleIDs() []RuleID { return ruleIDsInGroup(structuralRule) }
 
 func ruleIDsInGroup(group ruleGroup) []RuleID {
 	var ids []RuleID
