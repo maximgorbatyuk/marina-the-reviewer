@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -16,6 +17,74 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/staticanalysis"
 )
+
+func TestStaticTypeContextRecord(t *testing.T) {
+	repository := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		args = append([]string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "user.name=Offline Test", "-c", "user.email=offline@example.invalid"}, args...)
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repository
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("temporary Git command failed: %v %s", err, output)
+		}
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repository, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const marker = "untouched source marker for static analysis"
+	git("init", "-q")
+	write("App.csproj", "<Project />\n")
+	write("Node.cs", "partial class Node { void Old() {} }\n")
+	write("Node.Context.cs", "partial class Node { void Shared() {} } // "+marker+"\n")
+	git("add", "--", "App.csproj", "Node.cs", "Node.Context.cs")
+	git("commit", "-qm", "base")
+	write("Node.cs", "partial class Node { void Old() {} void Added() {} }\n")
+	git("commit", "-qam", "head")
+	snapshot, err := review.Prepare(t.Context(), review.PrepareOptions{Repository: repository, Base: "HEAD^"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("Node.Context.cs", "uncommitted and irrelevant to the review\n")
+	stage, err := ResolveStaticStage(t.Context(), snapshot, t.TempDir(), ModeAll, "", nil)
+	if err != nil || stage.Report.Context == nil || len(stage.Report.Context.Sources) != 2 || len(snapshot.Files) != 1 {
+		t.Fatalf("supplemental context was not isolated: %v", err)
+	}
+	data, err := json.Marshal(stage)
+	if err != nil || bytes.Contains(data, []byte(marker)) {
+		t.Fatalf("saved stage included supplemental source text: %v", err)
+	}
+	_, route := routeFor(t, "http://127.0.0.1", "")
+	plan, err := BuildContext(t.Context(), WrapSnapshot(snapshot, nil), route, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aiOnly, err := json.Marshal(plan.Prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.AttachStaticStage(stage)
+	combined, err := json.Marshal(plan.Prepared)
+	if err != nil || !bytes.Equal(aiOnly, combined) || bytes.Contains(combined, []byte(marker)) {
+		t.Fatalf("static-only context changed AI input: %v", err)
+	}
+	if err := plan.ValidateStaticStageContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stage.Report.Context.Sources[0].Sha256 = strings.Repeat("0", 64)
+	stage.Digest, err = stage.digestContext(t.Context())
+	if err != nil || plan.ValidateStaticStageContext(t.Context()) == nil {
+		t.Fatalf("saved stage accepted stale supplemental identity: %v", err)
+	}
+	stage.Report.Context = nil
+	stage.Digest, err = stage.digestContext(t.Context())
+	if err != nil || plan.ValidateStaticStageContext(t.Context()) == nil {
+		t.Fatalf("saved type analysis accepted a missing context record: %v", err)
+	}
+}
 
 func TestStaticBeforeAI(t *testing.T) {
 	snapshot, cwd := staticStageFixture(t)

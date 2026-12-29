@@ -23,6 +23,9 @@ var csharpScriptReference = regexp.MustCompile(`^#[\t ]*(r|load)[\t ]+"([^"\\\r\
 type csharpScope struct {
 	namespace, owner, callable string
 	property                   gositter.Node
+	typePart                   int
+	typeParameters             map[string]bool
+	aliases                    *csharpAliases
 }
 
 type csharpMetrics struct {
@@ -32,6 +35,7 @@ type csharpMetrics struct {
 	tokens            []metricToken
 	topLevel          []gositter.Node
 	topLevelCallables []gositter.Node
+	typeParts         []typePart
 	reason            string
 }
 
@@ -63,8 +67,16 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 		return sourceMetrics{reason: "csharp_syntax_incomplete"}, nil
 	}
 	m := csharpMetrics{ctx: ctx, source: source.Content, tokens: []metricToken{}}
-	var scope csharpScope
-	for _, node := range root.Children(nil) {
+	nodes := root.Children(nil)
+	fileScope := len(nodes)
+	for i, node := range nodes {
+		if node.Kind() == "file_scoped_namespace_declaration" {
+			fileScope = i
+			break
+		}
+	}
+	scope := csharpScope{typePart: -1, aliases: m.typeAliases(nodes[:fileScope], nil)}
+	for i, node := range nodes {
 		if m.reason != "" || ctx.Err() != nil {
 			break
 		}
@@ -73,6 +85,7 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 		}
 		if node.Kind() == "file_scoped_namespace_declaration" {
 			scope.namespace = m.codeName(node.ChildByFieldName("name"))
+			scope.aliases = m.typeAliases(nodes[i+1:], scope.aliases)
 		}
 		if node.Kind() == "global_statement" {
 			topLevelScope := scope
@@ -96,8 +109,10 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 	if len(m.topLevel) != 0 {
 		start := int(m.topLevel[0].StartByte())
 		end := int(m.topLevel[len(m.topLevel)-1].EndByte())
+		values := m.flowMetrics(0, m.topLevel...)
+		values[MaxBooleanParameters] = 0
 		m.sites = append(m.sites, treeMetricSite{
-			functionMetrics: functionMetrics{name: "top-level statements", values: m.flowMetrics(0, m.topLevel...)},
+			functionMetrics: functionMetrics{name: "top-level statements", values: values},
 			start:           start, end: end, bodyStart: start, bodyEnd: end,
 			branches: m.branchMetrics(gositter.Node{}, append(m.topLevel, m.topLevelCallables...)),
 		})
@@ -105,7 +120,16 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 	if m.reason != "" {
 		return sourceMetrics{reason: m.reason}, ctx.Err()
 	}
-	return finishTreeMetrics(ctx, source.Content, "", m.sites, m.tokens)
+	result, err := finishTreeMetrics(ctx, source.Content, "", m.sites, m.tokens)
+	if err != nil || !result.complete {
+		return result, err
+	}
+	result.types = m.typeParts
+	result.typeAliases = m.csharpNamespaceImports(nodes)
+	if m.reason != "" {
+		return sourceMetrics{reason: m.reason}, ctx.Err()
+	}
+	return result, finishTypeParts(ctx, source.Content, result.types)
 }
 
 func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int) {
@@ -137,6 +161,9 @@ func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int
 	switch kind {
 	case "namespace_declaration":
 		scope.namespace = csharpQualified(scope.namespace, m.codeName(node.ChildByFieldName("name")))
+		if body := node.ChildByFieldName("body"); !body.IsNull() {
+			scope.aliases = m.typeAliases(body.NamedChildren(nil), scope.aliases)
+		}
 	case "class_declaration", "struct_declaration", "record_declaration", "interface_declaration", "enum_declaration":
 		declaredName := m.codeName(node.ChildByFieldName("name"))
 		name := declaredName
@@ -145,19 +172,27 @@ func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int
 		}
 		scope.owner = csharpQualified(scope.owner, name)
 		scope.callable = ""
+		scope.typeParameters = m.csharpTypeParameters(scope.typeParameters, node)
+		scope.typePart = len(m.typeParts)
+		m.typeParts = append(m.typeParts, m.csharpTypePart(node, scope))
 		if parameters := csharpChild(node, "parameter_list"); !parameters.IsNull() && declaredName != "" {
 			count, signature := m.signature(parameters, 0)
+			booleans, unknown, references := m.csharpBooleanParameters(parameters, gositter.Node{}, scope)
 			m.sites = append(m.sites, treeMetricSite{
 				functionMetrics: functionMetrics{
 					owner: csharpQualified(scope.namespace, scope.owner), name: declaredName, signature: signature,
-					values: map[RuleID]int{MaxParameters: count}, bodyReason: "csharp_primary_constructor_body_unavailable",
+					values: map[RuleID]int{MaxParameters: count, MaxBooleanParameters: booleans}, booleanUnknown: unknown,
+					bodyReason: "csharp_primary_constructor_body_unavailable", booleanReferences: references,
 				},
 				start: int(node.StartByte()), end: int(parameters.EndByte()),
 			})
 		}
 	case "property_declaration", "indexer_declaration", "event_declaration":
 		scope.property = node
+	case "method_declaration", "local_function_statement":
+		scope.typeParameters = m.csharpTypeParameters(scope.typeParameters, node)
 	}
+	m.csharpTypeReferences(node, scope)
 	if site, ok := m.functionSite(node, scope); ok {
 		m.sites = append(m.sites, site)
 		scope.callable = csharpQualified(scope.callable, site.name+"/"+site.signature)
@@ -225,20 +260,25 @@ func (m *csharpMetrics) functionSite(node gositter.Node, scope csharpScope) (tre
 		return treeMetricSite{}, false
 	}
 	count, signature := m.signature(parameters, csharpTypeArity(node))
+	var valueType gositter.Node
 	if valueParameter {
 		count++
+		valueType = scope.property.ChildByFieldName("type")
 	}
+	booleans, unknown, references := m.csharpBooleanParameters(parameters, valueType, scope)
 	start := int(body.StartByte())
 	bodies := []gositter.Node{body}
 	if !initializer.IsNull() {
 		start = int(initializer.StartByte())
 		bodies = append(bodies, initializer)
 	}
+	values := m.flowMetrics(count, bodies...)
+	values[MaxBooleanParameters] = booleans
 	return treeMetricSite{
 		functionMetrics: functionMetrics{
 			owner: csharpQualified(scope.namespace, scope.owner), name: name, signature: signature, parent: scope.callable,
 			closure: kind == "lambda_expression" || kind == "anonymous_method_expression" || kind == "local_function_statement",
-			values:  m.flowMetrics(count, bodies...),
+			values:  values, booleanUnknown: unknown, booleanReferences: references,
 		},
 		start: int(node.StartByte()), end: int(node.EndByte()), bodyStart: start, bodyEnd: int(body.EndByte()),
 		branches: m.branchMetrics(parameters, bodies),

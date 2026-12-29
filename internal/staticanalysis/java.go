@@ -52,7 +52,13 @@ func parseJavaMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 	if !ok {
 		return sourceMetrics{reason: "structural_budget_limit"}, ctx.Err()
 	}
-	return finishTreeMetrics(ctx, source.Content, javaPackageName(ctx, root, input.data), sites, tokens)
+	packageName := javaPackageName(ctx, root, input.data)
+	result, err := finishTreeMetrics(ctx, source.Content, packageName, sites, tokens)
+	if err != nil || !result.complete {
+		return result, err
+	}
+	result.types, result.typeAliases = javaTypeParts(ctx, root, input, packageName)
+	return result, finishTypeParts(ctx, source.Content, result.types)
 }
 
 func javaPackageName(ctx context.Context, root transit.Node, input []byte) string {
@@ -106,19 +112,21 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 					parameters, ok = scope.recordParameters, scope.isRecord
 				}
 				count, signature := 0, ""
+				booleanCount, booleanUnknown := 0, 0
 				if ok {
 					count, signature = javaParameterSignature(ctx, parameters, input.data)
+					booleanCount, booleanUnknown = javaBooleanParameters(parameters, input.data)
 				}
 				flow := measureJavaFlow(ctx, body, parameters, input.data)
 				flow.branches.relocate(input.originalOffset)
 				values := map[RuleID]int{
-					MaxParameters: count, MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleans,
+					MaxParameters: count, MaxBooleanParameters: booleanCount, MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleans,
 				}
 				flow.structure.addValues(values)
 				sites = append(sites, treeMetricSite{
 					functionMetrics: functionMetrics{
 						owner: scope.owner, name: name, signature: signature, parent: scope.enclosing, closure: kind == "lambda_expression",
-						values: values,
+						values: values, booleanUnknown: booleanUnknown,
 					},
 					start: input.originalOffset(node.StartByte()), end: input.originalOffset(node.EndByte()),
 					bodyStart: input.originalOffset(body.StartByte()), bodyEnd: input.originalOffset(body.EndByte()),
@@ -151,6 +159,9 @@ func javaQualifiedName(owner, name string) string {
 }
 
 func javaParameterSignature(ctx context.Context, parameters transit.Node, source []byte) (int, string) {
+	if parameters == (transit.Node{}) {
+		return 0, review.Hash("")
+	}
 	if parameters.Kind() == "identifier" {
 		return 1, review.Hash("1:?")
 	}

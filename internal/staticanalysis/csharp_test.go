@@ -210,7 +210,7 @@ func TestStaticCSharpPrimaryConstructorMetrics(t *testing.T) {
 				t.Fatalf("missing primary constructor metrics: %+v", metrics)
 			}
 			ctor := metrics.functions[0]
-			if ctor.name != "Example" || ctor.owner != "Example" || ctor.fingerprint != "" || len(ctor.values) != 1 || ctor.values[MaxParameters] != 6 {
+			if ctor.name != "Example" || ctor.owner != "Example" || ctor.fingerprint != "" || len(ctor.values) != 2 || ctor.values[MaxParameters] != 6 || ctor.values[MaxBooleanParameters] != 0 {
 				t.Fatalf("expected only the six constructor parameters: %+v", ctor)
 			}
 		})

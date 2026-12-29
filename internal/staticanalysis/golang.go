@@ -51,6 +51,18 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 	}
 	result := sourceMetrics{packageName: file.Name.Name, codeLines: len(lines), complete: true}
 	packageTypes := goFileTypes(file)
+	result.types, result.typeAliases = goTypeParts(ctx, physical, file)
+	if goConstrainedSource(source.Path, source.Content[:physical.Offset(file.Package)]) {
+		for i := range result.types {
+			result.types[i].reasons = map[RuleID]string{}
+			for _, id := range typeRuleIDs() {
+				result.types[i].reasons[id] = "go_build_constraint_unresolved"
+			}
+		}
+	}
+	if err := finishTypeParts(ctx, source.Content, result.types); err != nil {
+		return sourceMetrics{}, err
+	}
 	for _, site := range sites {
 		var visibleTypes map[string]bool
 		if site.packageScope {
@@ -69,6 +81,7 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 			MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleanOperators,
 		}
 		flow.structure.addValues(site.values)
+		site.goBooleanParams = goBooleanParameters(site.typ, site.node)
 		result.functions = append(result.functions, site.functionMetrics)
 	}
 	return result, ctx.Err()

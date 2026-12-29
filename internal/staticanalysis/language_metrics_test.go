@@ -10,7 +10,8 @@ import (
 
 func TestStaticLanguageMatrix(t *testing.T) {
 	want := []RuleID{MaxLineLength, TrailingWhitespace, MaxConsecutiveBlankLines, MissingFinalNewline,
-		MaxFileLines, MaxFunctionLines, MaxCyclomaticComplexity, MaxNestingDepth, MaxParameters, MaxBooleanOperators}
+		MaxFileLines, MaxFunctionLines, MaxCyclomaticComplexity, MaxNestingDepth, MaxParameters, MaxBooleanOperators,
+		MaxMethodsPerType, MaxFieldsPerType, MaxDependenciesPerType, MaxReferencedTypes, MaxBooleanParameters}
 	for _, language := range SupportedLanguages() {
 		t.Run(string(language), func(t *testing.T) {
 			checks := RulesForLanguage(language)
@@ -34,7 +35,7 @@ func TestStaticMixedRepository(t *testing.T) {
 		"Test.cs":    "class Test {\n    bool Ready(bool a, bool b) {\n        if (a && b) return true;\n        return false;\n    }\n}\n",
 		"logic.rs":   "fn ready(a: bool, b: bool) -> bool {\n    if a && b { return true; }\n    false\n}\n",
 		"logic.ts":   "function ready(a: boolean, b: boolean): boolean {\n    if (a && b) return true;\n    return false;\n}\n",
-		"logic.js":   "function ready(a, b) {\n    if (a && b) return true;\n    return false;\n}\n",
+		"logic.js":   "/**\n * @param {boolean} a\n * @param {boolean} b\n */\nfunction ready(a, b) {\n    if (a && b) return true;\n    return false;\n}\n",
 		"broken.ts":  "function bad( {\n",
 		"unknown.py": "def not_checked(a, b): return a and b\n",
 	}
@@ -55,7 +56,7 @@ func TestStaticMixedRepository(t *testing.T) {
 	measurements := map[Language]map[RuleID]int{}
 	for language, lines := range fileLines {
 		want := map[RuleID]int{MaxFileLines: lines, MaxFunctionLines: 4, MaxCyclomaticComplexity: 3,
-			MaxNestingDepth: 1, MaxParameters: 2, MaxBooleanOperators: 1}
+			MaxNestingDepth: 1, MaxParameters: 2, MaxBooleanOperators: 1, MaxBooleanParameters: 2}
 		measurements[language] = want
 		for id, measured := range want {
 			setting := policy.Rule(language, id)
@@ -66,7 +67,7 @@ func TestStaticMixedRepository(t *testing.T) {
 		}
 	}
 	report, err := selection.Analyze(t.Context(), policy)
-	if err != nil || report.Status != Partial || report.CheckedFiles != 7 || len(report.Findings) != 36 {
+	if err != nil || report.Status != Partial || report.CheckedFiles != 7 || len(report.Findings) != 42 {
 		t.Fatalf("mixed result status %s, files %d, findings %v, error %v", report.Status, report.CheckedFiles, report.Findings, err)
 	}
 	for _, finding := range report.Findings {

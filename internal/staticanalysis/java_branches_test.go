@@ -135,6 +135,11 @@ func TestStaticJavaBranches(t *testing.T) {
 		t.Fatalf("unproven duplicate conditions should limit coverage: %+v", result.Coverage)
 	}
 	disabled := DefaultPolicy()
+	for _, id := range typeRuleIDs() {
+		settings := disabled.Rule(Java, id)
+		settings.Enabled = false
+		disabled.Rules[Java][id] = settings
+	}
 	for rule := range want {
 		settings := disabled.Rule(Java, rule)
 		settings.Enabled = false
@@ -194,7 +199,13 @@ func TestStaticJavaSwitchBranchReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := selection.Analyze(t.Context(), DefaultPolicy())
+	policy := DefaultPolicy()
+	for _, id := range typeRuleIDs() {
+		settings := policy.Rule(Java, id)
+		settings.Enabled = false
+		policy.Rules[Java][id] = settings
+	}
+	result, err := selection.Analyze(t.Context(), policy)
 	if err != nil || result.Status != Complete || len(result.Findings) != 2 {
 		t.Fatalf("unexpected switch result: %s, findings %+v, error %v", result.Status, result.Findings, err)
 	}

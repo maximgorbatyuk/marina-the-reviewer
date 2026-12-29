@@ -14,6 +14,11 @@ const (
 	defaultMaxLocalVariables        = 10
 	defaultMaxSwitchCases           = 10
 	defaultMaxCallChainLength       = 4
+	defaultMaxBooleanParameters     = 1
+	defaultMaxMethodsPerType        = 20
+	defaultMaxFieldsPerType         = 15
+	defaultMaxDependenciesPerType   = 10
+	defaultMaxReferencedTypes       = 20
 	maximumRuleThreshold            = 1<<31 - 1
 	defaultFormattingEnabled        = true
 	defaultFormattingSeverity       = Info

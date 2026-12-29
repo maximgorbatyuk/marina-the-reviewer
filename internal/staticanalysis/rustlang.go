@@ -28,7 +28,7 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 	if err != nil || tokens == nil {
 		return sourceMetrics{reason: "structural_budget_limit"}, err
 	}
-	sites := rustMetricSites{branchBudget: maxTreeNodes}
+	sites := rustMetricSites{branchBudget: maxTreeNodes, typeAliases: map[string]string{}}
 	collectRustSites(ctx, source.Content, root, transit.Node{}, rustMetricScope{}, &sites)
 	if err := ctx.Err(); err != nil {
 		return sourceMetrics{}, err
@@ -49,12 +49,25 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 		}
 		tokens = kept
 	}
-	return finishTreeMetrics(ctx, source.Content, "", sites.functions, tokens)
+	result, err := finishTreeMetrics(ctx, source.Content, "", sites.functions, tokens)
+	if err != nil || !result.complete {
+		return result, err
+	}
+	if err := finishTypeParts(ctx, source.Content, sites.types); err != nil {
+		return sourceMetrics{}, err
+	}
+	result.types, result.typeAliases = sites.types, sites.typeAliases
+	return result, nil
 }
 
 type rustMetricScope struct {
 	owner, function string
 	values          *rustValueScope
+	types           *rustTypeScope
+	typePart        int
+	typeContainer   transit.Node
+	typeImpl        string
+	traitImpl       bool
 	conditional     bool
 }
 
@@ -62,6 +75,8 @@ type rustMetricSites struct {
 	functions     []treeMetricSite
 	docAttributes []metricToken
 	branchBudget  int
+	types         []typePart
+	typeAliases   map[string]string
 }
 
 func rustComment(kind string) bool {
@@ -80,12 +95,27 @@ func rustCallable(kind string) bool {
 
 func collectRustSites(ctx context.Context, source string, node, parent transit.Node, scope rustMetricScope, sites *rustMetricSites) {
 	kind := node.Kind()
-	if ctx.Err() != nil || rustComment(kind) || rustMacro(kind) {
+	if ctx.Err() != nil || rustComment(kind) {
+		return
+	}
+	if rustMacro(kind) {
+		if kind == "macro_invocation" && scope.typePart != 0 {
+			part := &sites.types[scope.typePart-1]
+			rustLimitTypePart(part, "rust_macro_type_evidence_unavailable", MaxReferencedTypes)
+			if parent.Kind() == "declaration_list" && parent.Equal(scope.typeContainer) {
+				rustLimitTypePart(part, "rust_macro_type_evidence_unavailable", MaxMethodsPerType)
+			}
+		}
 		return
 	}
 	switch kind {
 	case "source_file", "block":
 		scope.values = rustBlockValueScope(ctx, source, node, scope.values)
+		module := ""
+		if scope.types != nil {
+			module = scope.types.module
+		}
+		scope.types = rustTypeDeclarations(ctx, source, node, scope.types, module, kind == "block", scope.conditional, sites.typeAliases)
 	case "attribute_item", "inner_attribute_item":
 		for attribute := range node.NamedChildren() {
 			if rustDocAttribute(source, attribute) {
@@ -100,9 +130,17 @@ func collectRustSites(ctx context.Context, source string, node, parent transit.N
 		if kind == "mod_item" {
 			if body, ok := node.ChildByFieldName("body"); ok {
 				scope.values = rustBlockValueScope(ctx, source, body, nil)
+				name, _ := node.ChildByFieldName("name")
+				module := rustQualifiedName(scope.types.module, rustName(source, name))
+				scope.types = rustTypeDeclarations(ctx, source, body, nil, module, scope.function != "", scope.conditional, sites.typeAliases)
 			}
+		} else {
+			scope.types = scope.types.withParameters(ctx, source, node)
+			scope = scope.startType(ctx, source, node, sites)
 		}
 	case "impl_item":
+		scope.types = scope.types.withParameters(ctx, source, node)
+		scope = scope.startType(ctx, source, node, sites)
 		if typ, ok := node.ChildByFieldName("type"); ok {
 			owner := rustTypeText(ctx, source, typ)
 			if trait, exists := node.ChildByFieldName("trait"); exists {
@@ -110,12 +148,25 @@ func collectRustSites(ctx context.Context, source string, node, parent transit.N
 			}
 			scope.owner = rustQualifiedName(scope.owner, owner)
 		}
+	case "struct_item", "enum_item", "union_item", "type_item":
+		scope.types = scope.types.withParameters(ctx, source, node)
+		if kind != "type_item" {
+			scope = scope.startType(ctx, source, node, sites)
+		}
+	case "function_signature_item":
+		scope.types = scope.types.withParameters(ctx, source, node)
+		scope.recordTypeMethod(ctx, source, node, parent, sites)
 	case "function_item", "closure_expression", "async_block":
+		scope.types = scope.types.withParameters(ctx, source, node)
+		if kind == "function_item" {
+			scope.recordTypeMethod(ctx, source, node, parent, sites)
+		}
 		if site, ok := rustFunctionSite(ctx, source, node, parent, scope, &sites.branchBudget); ok {
 			sites.functions = append(sites.functions, site)
 			scope.function = rustQualifiedName(scope.function, site.name)
 		}
 	}
+	scope.recordTypeReference(ctx, source, node, parent, sites)
 	for child, gated := range rustBranchChildren(ctx, source, node, scope.conditional) {
 		inner := scope
 		inner.conditional = gated
@@ -199,10 +250,20 @@ func rustFunctionSite(ctx context.Context, source string, node, parent transit.N
 		delete(values, MaxLocalVariables)
 		ruleReasons = map[RuleID]string{MaxLocalVariables: "rust_pattern_bindings_unresolved"}
 	}
+	booleanCount, booleanUnknown, booleanReferences := scope.types.booleanParameters(ctx, source, node)
+	values[MaxBooleanParameters] = booleanCount
+	if scope.conditional && booleanCount+booleanUnknown > 0 {
+		delete(values, MaxBooleanParameters)
+		booleanReferences = nil
+		if ruleReasons == nil {
+			ruleReasons = map[RuleID]string{}
+		}
+		ruleReasons[MaxBooleanParameters] = rustConditionalCompilation
+	}
 	return treeMetricSite{
 		functionMetrics: functionMetrics{
 			owner: scope.owner, name: name, signature: signature, parent: scope.function, closure: kind != "function_item",
-			values: values, ruleReasons: ruleReasons,
+			values: values, ruleReasons: ruleReasons, booleanUnknown: booleanUnknown, booleanReferences: booleanReferences,
 		},
 		start: node.StartByte(), end: node.EndByte(), bodyStart: body.StartByte(), bodyEnd: body.EndByte(),
 		branches: collectRustBranches(ctx, source, node, body, branchBudget, scope.conditional),
@@ -257,6 +318,9 @@ func rustNodeText(source string, node transit.Node) string {
 }
 
 func rustTypeText(ctx context.Context, source string, node transit.Node) string {
+	if node == (transit.Node{}) {
+		return ""
+	}
 	var spelling strings.Builder
 	lastWord := false
 	var visit func(transit.Node)

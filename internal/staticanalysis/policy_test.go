@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -83,10 +84,13 @@ func TestStaticStructuralMetricPolicy(t *testing.T) {
 		{"MAX_LOCAL_VARIABLES", 10},
 		{"MAX_SWITCH_CASES", 10},
 		{"MAX_CALL_CHAIN_LENGTH", 4},
+		{"MAX_BOOLEAN_PARAMETERS", 1},
+		{"MAX_METHODS_PER_TYPE", 20},
+		{"MAX_FIELDS_PER_TYPE", 15},
+		{"MAX_DEPENDENCIES_PER_TYPE", 10},
+		{"MAX_REFERENCED_TYPES", 20},
 	}
-	var wantMetrics []RuleID
 	for _, test := range tests {
-		wantMetrics = append(wantMetrics, test.id)
 		t.Run(string(test.id), func(t *testing.T) {
 			defaults := DefaultPolicy()
 			want := RuleSettings{Enabled: true, Severity: Warning, Threshold: test.threshold}
@@ -124,10 +128,19 @@ severity.%[1]s = "error"
 			}
 		})
 	}
+	var wantMetrics, wantTypes []RuleID
+	for i, test := range tests {
+		if i < len(tests)-4 {
+			wantMetrics = append(wantMetrics, test.id)
+		} else {
+			wantTypes = append(wantTypes, test.id)
+		}
+	}
 	wantFormatting := []RuleID{MaxLineLength, TrailingWhitespace, MaxConsecutiveBlankLines, MissingFinalNewline}
 	wantBranches := []RuleID{DuplicateConditions, IdenticalBranches, DuplicateSwitchCases, EmptyCatch, EmptyConditionalBlock, NestedTernaryOperator}
+	wantRules := slices.Concat(wantFormatting, wantMetrics, wantBranches, wantTypes)
 	if !reflect.DeepEqual(structuralRuleIDs(), wantMetrics) || !reflect.DeepEqual(formattingRuleIDs(), wantFormatting) ||
-		!reflect.DeepEqual(branchRuleIDs(), wantBranches) || !reflect.DeepEqual(RuleIDs(), append(append(wantFormatting, wantMetrics...), wantBranches...)) {
+		!reflect.DeepEqual(branchRuleIDs(), wantBranches) || !reflect.DeepEqual(typeRuleIDs(), wantTypes) || !reflect.DeepEqual(RuleIDs(), wantRules) {
 		t.Fatal("rule scopes do not partition the registered rules in order")
 	}
 	for _, id := range wantBranches {

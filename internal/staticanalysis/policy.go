@@ -29,6 +29,11 @@ const (
 	MaxLocalVariables        RuleID = "MAX_LOCAL_VARIABLES"
 	MaxSwitchCases           RuleID = "MAX_SWITCH_CASES"
 	MaxCallChainLength       RuleID = "MAX_CALL_CHAIN_LENGTH"
+	MaxBooleanParameters     RuleID = "MAX_BOOLEAN_PARAMETERS"
+	MaxMethodsPerType        RuleID = "MAX_METHODS_PER_TYPE"
+	MaxFieldsPerType         RuleID = "MAX_FIELDS_PER_TYPE"
+	MaxDependenciesPerType   RuleID = "MAX_DEPENDENCIES_PER_TYPE"
+	MaxReferencedTypes       RuleID = "MAX_REFERENCED_TYPES"
 	DuplicateConditions      RuleID = "DUPLICATE_CONDITIONS"
 	IdenticalBranches        RuleID = "IDENTICAL_BRANCHES"
 	DuplicateSwitchCases     RuleID = "DUPLICATE_SWITCH_CASES"
@@ -75,6 +80,7 @@ const (
 	formattingRule ruleGroup = iota
 	structuralRule
 	branchRule
+	typeRule
 )
 
 type ruleDefinition struct {
@@ -234,12 +240,21 @@ var ruleDefinitions = [...]ruleDefinition{
 			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxCallChainLength,
 		},
 	},
+	{MaxBooleanParameters, structuralRule, "Maximum parameters with a confirmed boolean type.", UpperBound, 0, maximumRuleThreshold, defaultTypeMetric(defaultMaxBooleanParameters)},
 	{DuplicateConditions, branchRule, "Repeated stable conditions in the same chain.", "", 0, 0, defaultBranchRule()},
 	{IdenticalBranches, branchRule, "Nonempty conditional branches with identical code.", "", 0, 0, defaultBranchRule()},
 	{DuplicateSwitchCases, branchRule, "Separate selection branches with identical code.", "", 0, 0, defaultBranchRule()},
 	{EmptyCatch, branchRule, "Catch blocks without executable instructions.", "", 0, 0, defaultBranchRule()},
 	{EmptyConditionalBlock, branchRule, "Explicit conditional branches without executable instructions.", "", 0, 0, defaultBranchRule()},
 	{NestedTernaryOperator, branchRule, "Ternary operators nested inside another ternary.", "", 0, 0, defaultBranchRule()},
+	{MaxMethodsPerType, typeRule, "Maximum methods declared by a type.", UpperBound, 0, maximumRuleThreshold, defaultTypeMetric(defaultMaxMethodsPerType)},
+	{MaxFieldsPerType, typeRule, "Maximum fields declared by a type.", UpperBound, 0, maximumRuleThreshold, defaultTypeMetric(defaultMaxFieldsPerType)},
+	{MaxDependenciesPerType, typeRule, "Maximum direct dependencies of a type.", UpperBound, 0, maximumRuleThreshold, defaultTypeMetric(defaultMaxDependenciesPerType)},
+	{MaxReferencedTypes, typeRule, "Maximum distinct types referenced by a declaration.", UpperBound, 0, maximumRuleThreshold, defaultTypeMetric(defaultMaxReferencedTypes)},
+}
+
+func defaultTypeMetric(threshold int) RuleSettings {
+	return RuleSettings{Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: threshold}
 }
 
 func defaultBranchRule() RuleSettings {
@@ -273,6 +288,8 @@ func formattingRuleIDs() []RuleID { return ruleIDsInGroup(formattingRule) }
 func structuralRuleIDs() []RuleID { return ruleIDsInGroup(structuralRule) }
 
 func branchRuleIDs() []RuleID { return ruleIDsInGroup(branchRule) }
+
+func typeRuleIDs() []RuleID { return ruleIDsInGroup(typeRule) }
 
 func ruleIDsInGroup(group ruleGroup) []RuleID {
 	var ids []RuleID

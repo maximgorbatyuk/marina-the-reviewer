@@ -62,7 +62,7 @@ class Sample {
 	}
 	want := map[RuleID]struct{ threshold, base, head int }{
 		MaxFileLines: {7, 7, 12}, MaxFunctionLines: {4, 3, 8}, MaxParameters: {1, 1, 3},
-		MaxCyclomaticComplexity: {2, 1, 6}, MaxNestingDepth: {1, 0, 3}, MaxBooleanOperators: {1, 0, 2},
+		MaxCyclomaticComplexity: {2, 1, 6}, MaxNestingDepth: {1, 0, 3}, MaxBooleanOperators: {1, 0, 2}, MaxBooleanParameters: {1, 1, 3},
 	}
 	policy := DefaultPolicy()
 	for id, values := range want {
@@ -75,7 +75,7 @@ class Sample {
 		t.Fatal(err)
 	}
 	if result.Status != Complete || len(result.Findings) != len(want) {
-		t.Fatalf("expected six Java regressions and no finding for the move, got %s: %+v", result.Status, result.Findings)
+		t.Fatalf("expected seven Java regressions and no finding for the move, got %s: %+v", result.Status, result.Findings)
 	}
 	for _, finding := range result.Findings {
 		values, ok := want[finding.RuleID]

@@ -10,7 +10,7 @@ import (
 	"github.com/xo/transit"
 )
 
-func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar *transit.Language) (sourceMetrics, error) {
+func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar *transit.Language, typed bool) (sourceMetrics, error) {
 	if source == nil {
 		return sourceMetrics{}, ctx.Err()
 	}
@@ -29,11 +29,20 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 		return sourceMetrics{reason: "structural_budget_limit"}, err
 	}
 	var sites []treeMetricSite
+	types := webTypeCollector{ctx: ctx, source: input, typed: typed, aliases: make(map[string]string)}
 	branchShapeBudget := maxTreeNodes
-	if !collectWebFunctions(ctx, input, root, transit.Node{}, webScope{}, &sites, &branchShapeBudget) {
+	if !collectWebFunctions(ctx, input, root, transit.Node{}, webScope{}, &sites, &branchShapeBudget, &types) {
 		return sourceMetrics{reason: "syntax_incomplete"}, ctx.Err()
 	}
-	return finishTreeMetrics(ctx, source.Content, "", sites, tokens)
+	result, err := finishTreeMetrics(ctx, source.Content, "", sites, tokens)
+	if err != nil || !result.complete {
+		return result, err
+	}
+	if err := finishTypeParts(ctx, source.Content, types.parts); err != nil {
+		return sourceMetrics{}, err
+	}
+	result.types, result.typeAliases = types.parts, types.aliases
+	return result, nil
 }
 
 func webTrivia(kind string) bool {
@@ -42,12 +51,14 @@ func webTrivia(kind string) bool {
 
 type webScope struct {
 	owner, function string
+	types           webTypePath
 }
 
-func collectWebFunctions(ctx context.Context, input []byte, node, parent transit.Node, scope webScope, sites *[]treeMetricSite, branchShapeBudget *int) bool {
+func collectWebFunctions(ctx context.Context, input []byte, node, parent transit.Node, scope webScope, sites *[]treeMetricSite, branchShapeBudget *int, types *webTypeCollector) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	scope.types = types.enter(node, parent, scope.types)
 	switch node.Kind() {
 	case "class", "class_declaration", "abstract_class_declaration", "internal_module", "module":
 		name := webDeclaredName(input, node, parent)
@@ -71,14 +82,15 @@ func collectWebFunctions(ctx context.Context, input []byte, node, parent transit
 			name = strings.ReplaceAll(node.Kind(), "_", " ")
 		}
 		parameters, signature := webFunctionParameters(ctx, input, node, parent)
+		boolean, unknown, booleanReferences := types.booleanParameters(node, scope.types)
 		flow := measureWebFlow(ctx, input, node, body, branchShapeBudget)
-		values := map[RuleID]int{MaxParameters: parameters, MaxCyclomaticComplexity: flow.complexity,
+		values := map[RuleID]int{MaxParameters: parameters, MaxBooleanParameters: boolean, MaxCyclomaticComplexity: flow.complexity,
 			MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleanOperators}
 		flow.structure.addValues(values)
 		*sites = append(*sites, treeMetricSite{
 			functionMetrics: functionMetrics{
 				owner: scope.owner, name: name, signature: signature, parent: scope.function, closure: anonymous,
-				values: values,
+				values: values, booleanUnknown: unknown, booleanReferences: booleanReferences,
 			},
 			start: node.StartByte(), end: node.EndByte(), bodyStart: body.StartByte(), bodyEnd: body.EndByte(),
 			branches: flow.branches,
@@ -86,7 +98,7 @@ func collectWebFunctions(ctx context.Context, input []byte, node, parent transit
 		scope.function = webQualifiedName(scope.function, name)
 	}
 	for child := range node.NamedChildren() {
-		if !collectWebFunctions(ctx, input, child, node, scope, sites, branchShapeBudget) {
+		if !collectWebFunctions(ctx, input, child, node, scope, sites, branchShapeBudget, types) {
 			return false
 		}
 	}

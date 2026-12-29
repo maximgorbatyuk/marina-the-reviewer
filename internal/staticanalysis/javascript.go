@@ -8,5 +8,5 @@ import (
 )
 
 func parseJavaScriptMetrics(ctx context.Context, source *review.SourceSnapshot, _ string) (sourceMetrics, error) {
-	return parseWebMetrics(ctx, source, javascript.Language())
+	return parseWebMetrics(ctx, source, javascript.Language(), false)
 }

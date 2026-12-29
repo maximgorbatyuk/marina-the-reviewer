@@ -56,6 +56,7 @@ impl Example {
 	want := map[RuleID]struct{ threshold, base, head int }{
 		MaxFileLines: {6, 6, 13}, MaxFunctionLines: {3, 3, 10}, MaxParameters: {2, 2, 3},
 		MaxCyclomaticComplexity: {2, 2, 7}, MaxNestingDepth: {1, 0, 3}, MaxBooleanOperators: {1, 1, 2},
+		MaxBooleanParameters: {1, 2, 3},
 	}
 	policy := DefaultPolicy()
 	for id, values := range want {
@@ -63,7 +64,7 @@ impl Example {
 	}
 	report, err := selection.Analyze(t.Context(), policy)
 	if err != nil || report.Status != Complete || len(report.Findings) != len(want) {
-		t.Fatalf("expected six Rust regressions and no finding for the unchanged move, got %s: %+v, err=%v", report.Status, report.Findings, err)
+		t.Fatalf("expected %d Rust regressions and no finding for the unchanged move, got %s: %+v, err=%v", len(want), report.Status, report.Findings, err)
 	}
 	for _, finding := range report.Findings {
 		values, ok := want[finding.RuleID]

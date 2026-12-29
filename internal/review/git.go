@@ -13,11 +13,16 @@ import (
 	"unicode/utf8"
 )
 
-func gitRead(ctx context.Context, repo string, args ...string) ([]byte, error) {
+func gitReadCommand(ctx context.Context, repo string, args ...string) *exec.Cmd {
 	a := []string{"--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-C", repo}
 	a = append(a, args...)
 	c := exec.CommandContext(ctx, "git", a...)
 	c.Env = gitEnvironment()
+	return c
+}
+
+func gitRead(ctx context.Context, repo string, args ...string) ([]byte, error) {
+	c := gitReadCommand(ctx, repo, args...)
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	b, e := c.Output()

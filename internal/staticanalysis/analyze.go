@@ -79,20 +79,21 @@ type FileCoverage struct {
 
 // Result retains the source and policy identity needed to reproduce a static report.
 type Result struct {
-	SchemaVersion  int            `json:"schemaVersion"`
-	Kind           string         `json:"kind"`
-	BaseSha        string         `json:"baseSha"`
-	StartSha       string         `json:"startSha"`
-	HeadSha        string         `json:"headSha"`
-	ManifestSha256 string         `json:"manifestSha256"`
-	Policy         *Policy        `json:"policy,omitempty"`
-	PolicySha256   string         `json:"policySha256,omitempty"`
-	Analyzers      []string       `json:"analyzers"`
-	Status         Status         `json:"status"`
-	Reason         string         `json:"reason,omitempty"`
-	CheckedFiles   int            `json:"checkedFiles"`
-	Coverage       []FileCoverage `json:"coverage"`
-	Findings       []Finding      `json:"findings"`
+	SchemaVersion  int                         `json:"schemaVersion"`
+	Kind           string                      `json:"kind"`
+	BaseSha        string                      `json:"baseSha"`
+	StartSha       string                      `json:"startSha"`
+	HeadSha        string                      `json:"headSha"`
+	ManifestSha256 string                      `json:"manifestSha256"`
+	Policy         *Policy                     `json:"policy,omitempty"`
+	PolicySha256   string                      `json:"policySha256,omitempty"`
+	Context        *review.StaticContextRecord `json:"context,omitempty"`
+	Analyzers      []string                    `json:"analyzers"`
+	Status         Status                      `json:"status"`
+	Reason         string                      `json:"reason,omitempty"`
+	CheckedFiles   int                         `json:"checkedFiles"`
+	Coverage       []FileCoverage              `json:"coverage"`
+	Findings       []Finding                   `json:"findings"`
 }
 
 // MeetsSeverity treats an unspecified minimum as an inactive threshold.
@@ -119,6 +120,8 @@ type Selection struct {
 	snapshot review.Snapshot
 	files    []selectedFile
 	checked  int
+	context  *review.StaticContext
+	webCache map[webSourceKey]sourceMetrics
 }
 
 type selectedFile struct {
@@ -139,6 +142,7 @@ func RulesForLanguage(language Language) []RuleID {
 				ids = append(ids, id)
 			}
 		}
+		ids = append(ids, typeRuleIDs()...)
 	}
 	return ids
 }
@@ -198,7 +202,16 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 			return Result{}, err
 		}
 		result.Policy, result.PolicySha256 = &policy, policy.Hash()
+		s.webCache = map[webSourceKey]sourceMetrics{}
 		result.Analyzers = append(result.Analyzers, "text-formatting/v1")
+		if err := s.prepareTypeContext(ctx, policy); err != nil {
+			return Result{}, err
+		}
+		if s.context != nil {
+			metadata := s.context.Record()
+			result.Context = &metadata
+			result.Analyzers = append(result.Analyzers, "type-index/v1")
+		}
 	}
 	structuralFiles := map[string]structuralFileResult{}
 	checkedBranches := false
@@ -207,7 +220,7 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 		if !exists {
 			continue
 		}
-		files, err := s.analyzeLanguage(ctx, policy, language, adapter.parse)
+		files, err := s.analyzeLanguage(ctx, policy, language, s.parseMetrics)
 		if err != nil {
 			return Result{}, err
 		}
@@ -264,6 +277,9 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 						reason = structure.ruleReasons[id]
 					}
 					coverage.addRule(id, policy, violations[id], reason)
+				}
+				for _, id := range typeRuleIDs() {
+					coverage.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
 				}
 			}
 		}

@@ -14,6 +14,8 @@ type sourceMetrics struct {
 	functions   []functionMetrics
 	complete    bool
 	reason      string
+	types       []typePart
+	typeAliases map[string]string
 }
 
 type functionMetrics struct {
@@ -25,6 +27,14 @@ type functionMetrics struct {
 	ruleReasons                                 map[RuleID]string
 	branchIssues                                []branchIssue
 	limitedSwitches                             map[string]bool
+	booleanUnknown                              int
+	booleanReferences                           []booleanParameterReference
+	goBooleanParams                             []goBooleanParameter
+}
+
+type booleanParameterReference struct {
+	name  string
+	count int
 }
 
 func (f functionMetrics) limitation(id RuleID) string {
@@ -58,7 +68,8 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 	ids := structuralRuleIDs()
 	symbolsEnabled := slices.ContainsFunc(ids, func(id RuleID) bool { return id != MaxFileLines && policy.Rule(language, id).Enabled })
 	symbolsEnabled = symbolsEnabled || branchesEnabled(policy, language)
-	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled {
+	measureTypes := typesEnabled(policy, language)
+	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled && !measureTypes {
 		return results, nil
 	}
 	for _, selected := range s.files {
@@ -147,8 +158,17 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 		}
 		after = append(after, entry)
 	}
+	if measureTypes || policy.Rule(language, MaxBooleanParameters).Enabled {
+		if err := s.analyzeTypes(ctx, policy, language, parse, before, after, results); err != nil {
+			return nil, err
+		}
+	}
 	if !symbolsEnabled {
 		return results, nil
+	}
+	if language == Go && policy.Rule(Go, MaxBooleanParameters).Enabled {
+		resolveGoBooleanParameters(ctx, before)
+		resolveGoBooleanParameters(ctx, after)
 	}
 	for _, file := range s.snapshot.Files {
 		if file.Operation == "C" && !headPaths[file.OldPath] && base[file.OldPath].complete {
@@ -177,6 +197,14 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 				continue
 			}
 			value, measured := match.function.values[id]
+			if id == MaxBooleanParameters && measured && match.function.booleanUnknown > 0 {
+				if value+match.function.booleanUnknown > rule.Threshold {
+					result.limitRule(id, "boolean_parameter_type_unproven")
+				}
+				if value <= rule.Threshold {
+					continue
+				}
+			}
 			if !measured {
 				reason := match.function.limitation(id)
 				if reason == "" {
@@ -188,6 +216,14 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 			var previous *int
 			if match.before != nil {
 				old, measured := match.before.values[id]
+				if id == MaxBooleanParameters && match.before.booleanUnknown > 0 {
+					if value > rule.Threshold && value > old {
+						result.limitRule(id, "boolean_parameter_base_type_unproven")
+					}
+					if value <= old+match.before.booleanUnknown {
+						continue
+					}
+				}
 				if !measured {
 					reason := match.before.limitation(id)
 					if reason == "" {
@@ -220,6 +256,9 @@ var structuralMetricLabels = map[RuleID]string{
 	MaxNestingDepth: "Control-flow nesting depth", MaxParameters: "Input parameters", MaxBooleanOperators: "Boolean operators in an expression",
 	MaxCognitiveComplexity: "Cognitive complexity", MaxNestedLoops: "Nested loop depth", MaxLocalVariables: "Local variables",
 	MaxSwitchCases: "Branches in a selection", MaxCallChainLength: "Calls in a chain",
+	MaxBooleanParameters: "Parameters with a boolean type", MaxMethodsPerType: "Methods declared by the type",
+	MaxFieldsPerType: "Fields declared by the type", MaxDependenciesPerType: "Direct dependencies of the type",
+	MaxReferencedTypes: "Distinct types referenced by the declaration",
 }
 
 func structuralMetricFinding(id RuleID, rule RuleSettings, position Range, base *int, head int) (Finding, bool) {

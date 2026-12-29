@@ -156,6 +156,12 @@ func (s StaticStage) ValidateContext(ctx context.Context, baseSHA, startSHA, hea
 	if err = validateStaticReport(ctx, report); err != nil {
 		return err
 	}
+	if report.Context != nil {
+		identity := review.Snapshot{BaseSha: baseSHA, StartSha: startSHA, HeadSha: headSHA, ManifestSha256: manifestSHA}
+		if err := report.Context.Validate(ctx, identity); err != nil {
+			return err
+		}
+	}
 	if s.Decision != s.expectedDecision() {
 		return errors.New("saved static review decision does not match its policy and findings")
 	}
@@ -231,7 +237,7 @@ func validateStaticReport(ctx context.Context, report staticanalysis.Result) err
 		return errors.New("saved static report status is invalid")
 	}
 	if report.CheckedFiles == 0 {
-		if report.Policy != nil || report.PolicySha256 != "" || len(report.Analyzers) != 0 || len(report.Findings) != 0 {
+		if report.Policy != nil || report.PolicySha256 != "" || report.Context != nil || len(report.Analyzers) != 0 || len(report.Findings) != 0 {
 			return errors.New("saved static report has analysis data without checked files")
 		}
 		return ctx.Err()
@@ -250,6 +256,9 @@ func validateStaticReport(ctx context.Context, report staticanalysis.Result) err
 			return errors.New("saved static report has invalid analyzer identities")
 		}
 		analyzers[name] = true
+	}
+	if analyzers["type-index"] != (report.Context != nil) {
+		return errors.New("saved static type analyzer does not match its context record")
 	}
 	// A saved policy can predate rules in the current registry.
 	for _, finding := range report.Findings {

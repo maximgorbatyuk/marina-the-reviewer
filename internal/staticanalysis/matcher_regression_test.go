@@ -37,6 +37,11 @@ func compareMatcherFixture(t *testing.T, language Language, baseFiles, headFiles
 		t.Fatal(err)
 	}
 	policy := DefaultPolicy()
+	for _, id := range RuleIDs() {
+		setting := policy.Rule(language, id)
+		setting.Enabled = false
+		policy.Rules[language][id] = setting
+	}
 	policy.Rules[language][MaxBooleanOperators] = RuleSettings{Enabled: true, Severity: Warning, Threshold: 1}
 	result, err := selection.Analyze(t.Context(), policy)
 	if err != nil {
