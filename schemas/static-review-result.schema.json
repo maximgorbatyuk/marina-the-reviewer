@@ -140,6 +140,49 @@
             ],
             "type": "object"
           },
+          "related": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "range": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "endColumn": {
+                      "type": "integer"
+                    },
+                    "endLine": {
+                      "type": "integer"
+                    },
+                    "startColumn": {
+                      "type": "integer"
+                    },
+                    "startLine": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "startLine",
+                    "startColumn",
+                    "endLine",
+                    "endColumn"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "path",
+                "range"
+              ],
+              "type": "object"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "ruleId": {
             "type": "string"
           },
@@ -151,6 +194,37 @@
           },
           "symbol": {
             "type": "string"
+          },
+          "symbolRange": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "endColumn": {
+                    "type": "integer"
+                  },
+                  "endLine": {
+                    "type": "integer"
+                  },
+                  "startColumn": {
+                    "type": "integer"
+                  },
+                  "startLine": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "startLine",
+                  "startColumn",
+                  "endLine",
+                  "endColumn"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "threshold": {
             "anyOf": [

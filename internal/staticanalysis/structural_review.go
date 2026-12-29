@@ -23,6 +23,8 @@ type functionMetrics struct {
 	values                                      map[RuleID]int
 	bodyReason                                  string
 	ruleReasons                                 map[RuleID]string
+	branchIssues                                []branchIssue
+	limitedSwitches                             map[string]bool
 }
 
 func (f functionMetrics) limitation(id RuleID) string {
@@ -55,6 +57,7 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 	results := map[string]structuralFileResult{}
 	ids := structuralRuleIDs()
 	symbolsEnabled := slices.ContainsFunc(ids, func(id RuleID) bool { return id != MaxFileLines && policy.Rule(language, id).Enabled })
+	symbolsEnabled = symbolsEnabled || branchesEnabled(policy, language)
 	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled {
 		return results, nil
 	}
@@ -206,6 +209,7 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 			finding.DeclaringType, finding.Symbol = match.function.owner, match.function.name
 			result.findings = append(result.findings, finding)
 		}
+		result.compareBranches(ctx, match, language, policy)
 		results[match.file] = result
 	}
 	return results, ctx.Err()

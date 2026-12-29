@@ -162,7 +162,7 @@
         <h3><code>{{.Path}}</code>{{if .Symbol}} · <code>{{.Symbol}}</code>{{end}}</h3>
         <ul>
           {{range .Findings}}
-          <li><strong>{{.Severity}}</strong> <code>{{.Rule}}</code> · line {{.Line}} · {{.Message}}{{if .Measurement}} · {{.Measurement}}{{end}}</li>
+          <li><strong>{{.Severity}}</strong> <code>{{.Rule}}</code> · line {{.Line}}:{{.Column}} · {{.Message}}{{if .Measurement}} · {{.Measurement}}{{end}}{{range .Related}}<br>Related <code>{{.Path}}:{{.Range.StartLine}}:{{.Range.StartColumn}}</code>{{end}}</li>
           {{end}}
         </ul>
         {{else}}<p class="empty">No static findings.</p>{{end}}

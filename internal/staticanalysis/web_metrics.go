@@ -29,7 +29,8 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 		return sourceMetrics{reason: "structural_budget_limit"}, err
 	}
 	var sites []treeMetricSite
-	if !collectWebFunctions(ctx, input, root, transit.Node{}, webScope{}, &sites) {
+	branchShapeBudget := maxTreeNodes
+	if !collectWebFunctions(ctx, input, root, transit.Node{}, webScope{}, &sites, &branchShapeBudget) {
 		return sourceMetrics{reason: "syntax_incomplete"}, ctx.Err()
 	}
 	return finishTreeMetrics(ctx, source.Content, "", sites, tokens)
@@ -43,7 +44,7 @@ type webScope struct {
 	owner, function string
 }
 
-func collectWebFunctions(ctx context.Context, input []byte, node, parent transit.Node, scope webScope, sites *[]treeMetricSite) bool {
+func collectWebFunctions(ctx context.Context, input []byte, node, parent transit.Node, scope webScope, sites *[]treeMetricSite, branchShapeBudget *int) bool {
 	if ctx.Err() != nil {
 		return false
 	}
@@ -70,7 +71,7 @@ func collectWebFunctions(ctx context.Context, input []byte, node, parent transit
 			name = strings.ReplaceAll(node.Kind(), "_", " ")
 		}
 		parameters, signature := webFunctionParameters(ctx, input, node, parent)
-		flow := measureWebFlow(ctx, input, node, body)
+		flow := measureWebFlow(ctx, input, node, body, branchShapeBudget)
 		values := map[RuleID]int{MaxParameters: parameters, MaxCyclomaticComplexity: flow.complexity,
 			MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleanOperators}
 		flow.structure.addValues(values)
@@ -80,11 +81,12 @@ func collectWebFunctions(ctx context.Context, input []byte, node, parent transit
 				values: values,
 			},
 			start: node.StartByte(), end: node.EndByte(), bodyStart: body.StartByte(), bodyEnd: body.EndByte(),
+			branches: flow.branches,
 		})
 		scope.function = webQualifiedName(scope.function, name)
 	}
 	for child := range node.NamedChildren() {
-		if !collectWebFunctions(ctx, input, child, node, scope, sites) {
+		if !collectWebFunctions(ctx, input, child, node, scope, sites, branchShapeBudget) {
 			return false
 		}
 	}
@@ -237,6 +239,8 @@ type webFlow struct {
 	complexity, nesting, booleanOperators int
 	logicalGroups                         int
 	structure                             functionStructure
+	branches                              branchEvidence
+	branchShapeBudget                     *int
 }
 
 type webFlowPath struct {
@@ -244,6 +248,7 @@ type webFlowPath struct {
 	nesting, cognitiveDepth, loopDepth, chain, logicalGroup int
 	expression                                              *int
 	functionBindings                                        map[string]struct{}
+	branch                                                  webBranchPath
 }
 
 func (p *webFlowPath) enterControl(flow *webFlow) {
@@ -252,10 +257,13 @@ func (p *webFlowPath) enterControl(flow *webFlow) {
 	p.cognitiveDepth++
 }
 
-func measureWebFlow(ctx context.Context, input []byte, function, body transit.Node) webFlow {
-	flow := webFlow{complexity: 1}
-	path := webFlowPath{functionBindings: make(map[string]struct{})}
-	remember := func(name string) { path.functionBindings[name] = struct{}{} }
+func measureWebFlow(ctx context.Context, input []byte, function, body transit.Node, branchShapeBudget *int) webFlow {
+	flow := webFlow{complexity: 1, branchShapeBudget: branchShapeBudget}
+	path := webFlowPath{functionBindings: make(map[string]struct{}), branch: webBranchPath{scope: &webBranchScope{}}}
+	remember := func(name string) {
+		path.functionBindings[name] = struct{}{}
+		path.branch.scope.remember(name)
+	}
 	if parameters, ok := function.ChildByFieldName("parameters"); ok {
 		for parameter := range parameters.NamedChildren() {
 			webBoundNames(ctx, input, parameter, remember)
@@ -269,7 +277,7 @@ func measureWebFlow(ctx context.Context, input []byte, function, body transit.No
 			switch child.Kind() {
 			case "function_declaration", "generator_function_declaration":
 				if name, ok := child.ChildByFieldName("name"); ok {
-					webBoundNames(ctx, input, name, remember)
+					webBoundNames(ctx, input, name, func(name string) { path.functionBindings[name] = struct{}{} })
 				}
 			}
 		}
@@ -292,6 +300,7 @@ func measureWebBranch(ctx context.Context, input []byte, node transit.Node, path
 		path.logicalGroup = flow.logicalGroups
 	}
 	var deferredInitializer transit.Node
+	var tryBody branchSpan
 	var splitLogicalOperands bool
 	switch kind {
 	case "if_statement":
@@ -299,6 +308,7 @@ func measureWebBranch(ctx context.Context, input []byte, node transit.Node, path
 		if path.parent == "else_clause" {
 			flow.structure.cognitive.continuation()
 		} else {
+			path.branch.recordIf(ctx, input, node, flow)
 			path.enterControl(flow)
 		}
 	case "else_clause":
@@ -310,14 +320,28 @@ func measureWebBranch(ctx context.Context, input []byte, node transit.Node, path
 		path.enterControl(flow)
 		path.loopDepth++
 		flow.structure.nestedLoops = max(flow.structure.nestedLoops, path.loopDepth)
-	case "catch_clause", "ternary_expression":
+	case "try_statement":
+		if body, ok := node.ChildByFieldName("body"); ok {
+			tryBody = webBranchSpan(body)
+		}
+	case "catch_clause":
+		webRecordCatch(ctx, node, path.branch.tryBody, &flow.branches)
+		flow.complexity++
+		path.enterControl(flow)
+	case "ternary_expression":
+		path.branch.recordTernary(node, &flow.branches)
 		flow.complexity++
 		path.enterControl(flow)
 	case "switch_statement":
+		webRecordSwitch(ctx, node, flow)
 		path.enterControl(flow)
 		flow.structure.switchCases = max(flow.structure.switchCases, webSwitchCases(ctx, node))
 	case "switch_case":
 		flow.complexity++
+	case "statement_block":
+		path.branch.scope = &webBranchScope{outer: path.branch.scope}
+	case "with_statement":
+		path.branch.dynamic = true
 	case "binary_expression", "augmented_assignment_expression":
 		splitLogicalOperands = kind == "binary_expression"
 		if operator, ok := node.ChildByFieldName("operator"); ok {
@@ -340,6 +364,7 @@ func measureWebBranch(ctx context.Context, input []byte, node transit.Node, path
 	case "class_static_block":
 		// A class initializer has its own var bindings, even when the class is local.
 		path.functionBindings = make(map[string]struct{})
+		path.branch.ternary = transit.Node{}
 	case "field_definition", "public_field_definition":
 		if !webHasDirectChild(node, "static") {
 			// An instance initializer executes at construction, after the class definition is evaluated.
@@ -362,6 +387,7 @@ func measureWebBranch(ctx context.Context, input []byte, node transit.Node, path
 		}
 		childPath := path
 		childPath.parent = kind
+		childPath.branch.tryBody = tryBody
 		if webSeparateExpressions(node, child, kind) {
 			childPath.expression = nil
 			childPath.logicalGroup = 0
@@ -372,6 +398,9 @@ func measureWebBranch(ctx context.Context, input []byte, node transit.Node, path
 			childPath.chain = 0
 		}
 		measureWebBranch(ctx, input, child, childPath, flow)
+		if kind == "statement_block" {
+			path.branch.scope.rememberDeclaration(ctx, input, child)
+		}
 	}
 }
 

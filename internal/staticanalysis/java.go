@@ -109,7 +109,8 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 				if ok {
 					count, signature = javaParameterSignature(ctx, parameters, input.data)
 				}
-				flow := measureJavaFlow(ctx, body, input.data)
+				flow := measureJavaFlow(ctx, body, parameters, input.data)
+				flow.branches.relocate(input.originalOffset)
 				values := map[RuleID]int{
 					MaxParameters: count, MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleans,
 				}
@@ -121,6 +122,7 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 					},
 					start: input.originalOffset(node.StartByte()), end: input.originalOffset(node.EndByte()),
 					bodyStart: input.originalOffset(body.StartByte()), bodyEnd: input.originalOffset(body.EndByte()),
+					branches: flow.branches,
 				})
 				scope.enclosing = review.Hash(scope.enclosing + "\x00" + scope.owner + "\x00" + name + "\x00" + signature)
 			}
@@ -216,17 +218,21 @@ func javaSignatureIgnored(kind string) bool {
 type javaFlow struct {
 	complexity, nesting, booleans int
 	structure                     functionStructure
+	branches                      branchEvidence
 }
 
 type javaFlowScope struct {
-	nesting, cognitive, loops, logicalGroup   int
-	sharedNesting, elseIf                     bool
-	switchResult                              *int
-	switchStatement, switchValue, arrowResult bool
+	nesting, cognitive, loops, logicalGroup       int
+	sharedNesting, elseIf                         bool
+	switchResult                                  *int
+	switchStatement, switchValue, arrowResult     bool
+	ternaryCondition, ternary, ternaryAlternative branchSpan
+	tryBody                                       branchSpan
 }
 
-func measureJavaFlow(ctx context.Context, body transit.Node, source []byte) javaFlow {
+func measureJavaFlow(ctx context.Context, body, parameters transit.Node, source []byte) javaFlow {
 	flow := javaFlow{complexity: 1}
+	primitives := javaPrimitiveParameters(ctx, parameters, source)
 	var visit func(transit.Node, javaFlowScope, *int) int
 	visit = func(node transit.Node, scope javaFlowScope, expression *int) int {
 		if ctx.Err() != nil {
@@ -293,10 +299,12 @@ func measureJavaFlow(ctx context.Context, body transit.Node, source []byte) java
 				flow.structure.cognitive.logical(scope.logicalGroup, logicalOperator.StartByte(), logicalOperator.Kind())
 			}
 		}
+		collectJavaBranches(ctx, node, source, primitives, &scope, &flow.branches)
 		flow.nesting = max(flow.nesting, scope.nesting)
 		flow.structure.localVariables += javaLocalBindings(ctx, node, source)
 		var alternative, index transit.Node
 		var hasAlternative, hasIndex bool
+		var tryBody branchSpan
 		switch kind {
 		case "if_statement":
 			alternative, hasAlternative = node.ChildByFieldName("alternative")
@@ -305,9 +313,22 @@ func measureJavaFlow(ctx context.Context, body transit.Node, source []byte) java
 			}
 		case "array_access":
 			index, hasIndex = node.ChildByFieldName("index")
+		case "try_statement", "try_with_resources_statement":
+			if body, ok := node.ChildByFieldName("body"); ok {
+				tryBody = javaBranchSpan(body)
+			}
 		}
 		receiver, alternateReceiver := javaChainReceivers(node)
 		chain := 0
+		var locals []string
+		statements := kind == "block" || kind == "constructor_body"
+		if statements {
+			defer func() {
+				for _, name := range locals {
+					delete(primitives, name)
+				}
+			}()
+		}
 		for child := range node.NamedChildren() {
 			if ctx.Err() != nil {
 				return 0
@@ -317,6 +338,7 @@ func measureJavaFlow(ctx context.Context, body transit.Node, source []byte) java
 				childExpression = nil
 			}
 			childScope := scope
+			childScope.tryBody = tryBody
 			inAlternative := hasAlternative && child.Equal(alternative)
 			childScope.sharedNesting = inAlternative ||
 				(kind == "try_statement" || kind == "try_with_resources_statement") && child.Kind() == "catch_clause"
@@ -329,6 +351,9 @@ func measureJavaFlow(ctx context.Context, body transit.Node, source []byte) java
 			}
 			if scope.switchResult != nil && (kind == "yield_statement" || scope.arrowResult) {
 				*scope.switchResult = max(*scope.switchResult, childChain)
+			}
+			if statements && child.Kind() == "local_variable_declaration" {
+				locals = javaAddPrimitiveLocals(ctx, child, source, primitives, locals)
 			}
 		}
 		if kind == "switch_expression" && scope.switchValue {

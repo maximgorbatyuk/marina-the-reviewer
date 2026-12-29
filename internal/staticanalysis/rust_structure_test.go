@@ -181,7 +181,7 @@ func TestStaticRustRefutableBindingsLimitOneRule(t *testing.T) {
 			}
 			limited := 0
 			for _, status := range report.Coverage[0].Rules {
-				if status.Reason != "" {
+				if status.Status == "limited" {
 					if status.RuleID != MaxLocalVariables || status.Reason != "rust_pattern_bindings_unresolved" {
 						t.Fatalf("unrelated rule was limited: %+v", status)
 					}

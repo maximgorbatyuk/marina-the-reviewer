@@ -26,12 +26,13 @@ type csharpScope struct {
 }
 
 type csharpMetrics struct {
-	ctx      context.Context
-	source   string
-	sites    []treeMetricSite
-	tokens   []metricToken
-	topLevel []gositter.Node
-	reason   string
+	ctx               context.Context
+	source            string
+	sites             []treeMetricSite
+	tokens            []metricToken
+	topLevel          []gositter.Node
+	topLevelCallables []gositter.Node
+	reason            string
 }
 
 func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suffix string) (sourceMetrics, error) {
@@ -78,6 +79,8 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 			topLevelScope.callable = "top-level statements"
 			if csharpKind(node.NamedChild(0)) != "local_function_statement" {
 				m.topLevel = append(m.topLevel, node)
+			} else {
+				m.topLevelCallables = append(m.topLevelCallables, node)
 			}
 			m.collect(node, topLevelScope, 1)
 			continue
@@ -96,6 +99,7 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 		m.sites = append(m.sites, treeMetricSite{
 			functionMetrics: functionMetrics{name: "top-level statements", values: m.flowMetrics(0, m.topLevel...)},
 			start:           start, end: end, bodyStart: start, bodyEnd: end,
+			branches: m.branchMetrics(gositter.Node{}, append(m.topLevel, m.topLevelCallables...)),
 		})
 	}
 	if m.reason != "" {
@@ -237,6 +241,7 @@ func (m *csharpMetrics) functionSite(node gositter.Node, scope csharpScope) (tre
 			values:  m.flowMetrics(count, bodies...),
 		},
 		start: int(node.StartByte()), end: int(node.EndByte()), bodyStart: start, bodyEnd: int(body.EndByte()),
+		branches: m.branchMetrics(parameters, bodies),
 	}, true
 }
 

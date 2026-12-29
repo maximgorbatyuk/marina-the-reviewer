@@ -55,7 +55,8 @@ type htmlStaticGroup struct {
 
 type htmlStaticFinding struct {
 	Rule, Severity, Message, Measurement string
-	Line                                 int
+	Line, Column                         int
+	Related                              []staticanalysis.RelatedLocation
 }
 
 type htmlStaticLimitation struct{ Path, Reason string }
@@ -249,13 +250,17 @@ func htmlStaticReport(report staticanalysis.Result) *htmlStaticReview {
 	data := &htmlStaticReview{Status: string(report.Status), Reason: report.Reason, CheckedFiles: report.CheckedFiles}
 	type groupKey struct {
 		path, owner, symbol string
-		line                int
+		line, column        int
 	}
 	groups := map[groupKey]int{}
 	for _, finding := range report.Findings {
 		key := groupKey{path: finding.Path, owner: finding.DeclaringType, symbol: finding.Symbol}
 		if key.symbol != "" {
-			key.line = finding.Range.StartLine
+			position := finding.Range
+			if finding.SymbolRange != nil {
+				position = *finding.SymbolRange
+			}
+			key.line, key.column = position.StartLine, position.StartColumn
 		}
 		index, ok := groups[key]
 		if !ok {
@@ -269,8 +274,8 @@ func htmlStaticReport(report staticanalysis.Result) *htmlStaticReview {
 		}
 		group := &data.Groups[index]
 		group.Findings = append(group.Findings, htmlStaticFinding{
-			Rule: string(finding.RuleID), Severity: string(finding.Severity), Line: finding.Range.StartLine,
-			Message: finding.Message, Measurement: htmlStaticMeasurement(finding),
+			Rule: string(finding.RuleID), Severity: string(finding.Severity), Line: finding.Range.StartLine, Column: finding.Range.StartColumn,
+			Message: finding.Message, Measurement: htmlStaticMeasurement(finding), Related: finding.Related,
 		})
 	}
 	for _, file := range report.Coverage {

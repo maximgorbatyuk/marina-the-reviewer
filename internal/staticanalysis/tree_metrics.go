@@ -12,6 +12,7 @@ import (
 type treeMetricSite struct {
 	functionMetrics
 	start, end, bodyStart, bodyEnd int
+	branches                       branchEvidence
 }
 
 type metricToken struct {
@@ -51,6 +52,7 @@ func finishTreeMetrics(ctx context.Context, source, scope string, sites []treeMe
 	}
 	points := make([]metricPositionPoint, 0, 2*len(sites))
 	bodies := metricSpanHashes{pending: make([]metricHashSpan, 0, len(sites)), nested: "nested body"}
+	branches := branchBuilder{ctx: ctx, source: source, tokens: tokens}
 	for i := range sites {
 		if err := ctx.Err(); err != nil {
 			return sourceMetrics{}, err
@@ -66,6 +68,7 @@ func finishTreeMetrics(ctx context.Context, source, scope string, sites []treeMe
 				return sourceMetrics{reason: "invalid_syntax_range"}, ctx.Err()
 			}
 			bodies.pending = append(bodies.pending, metricHashSpan{site.bodyStart, site.bodyEnd, &site.fingerprint})
+			branches.assign(site.branches, &site.functionMetrics, &points)
 		}
 	}
 	if err := assignMetricPositions(ctx, source, points); err != nil {

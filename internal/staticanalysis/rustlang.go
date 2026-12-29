@@ -28,7 +28,7 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 	if err != nil || tokens == nil {
 		return sourceMetrics{reason: "structural_budget_limit"}, err
 	}
-	var sites rustMetricSites
+	sites := rustMetricSites{branchBudget: maxTreeNodes}
 	collectRustSites(ctx, source.Content, root, transit.Node{}, rustMetricScope{}, &sites)
 	if err := ctx.Err(); err != nil {
 		return sourceMetrics{}, err
@@ -55,11 +55,13 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 type rustMetricScope struct {
 	owner, function string
 	values          *rustValueScope
+	conditional     bool
 }
 
 type rustMetricSites struct {
 	functions     []treeMetricSite
 	docAttributes []metricToken
+	branchBudget  int
 }
 
 func rustComment(kind string) bool {
@@ -109,13 +111,15 @@ func collectRustSites(ctx context.Context, source string, node, parent transit.N
 			scope.owner = rustQualifiedName(scope.owner, owner)
 		}
 	case "function_item", "closure_expression", "async_block":
-		if site, ok := rustFunctionSite(ctx, source, node, parent, scope); ok {
+		if site, ok := rustFunctionSite(ctx, source, node, parent, scope, &sites.branchBudget); ok {
 			sites.functions = append(sites.functions, site)
 			scope.function = rustQualifiedName(scope.function, site.name)
 		}
 	}
-	for child := range node.NamedChildren() {
-		collectRustSites(ctx, source, child, node, scope, sites)
+	for child, gated := range rustBranchChildren(ctx, source, node, scope.conditional) {
+		inner := scope
+		inner.conditional = gated
+		collectRustSites(ctx, source, child, node, inner, sites)
 		if ctx.Err() != nil {
 			return
 		}
@@ -157,7 +161,7 @@ func rustQualifiedName(outer, name string) string {
 	return outer + "::" + name
 }
 
-func rustFunctionSite(ctx context.Context, source string, node, parent transit.Node, scope rustMetricScope) (treeMetricSite, bool) {
+func rustFunctionSite(ctx context.Context, source string, node, parent transit.Node, scope rustMetricScope, branchBudget *int) (treeMetricSite, bool) {
 	kind := node.Kind()
 	body, ok := node.ChildByFieldName("body")
 	if kind == "async_block" {
@@ -201,6 +205,7 @@ func rustFunctionSite(ctx context.Context, source string, node, parent transit.N
 			values: values, ruleReasons: ruleReasons,
 		},
 		start: node.StartByte(), end: node.EndByte(), bodyStart: body.StartByte(), bodyEnd: body.EndByte(),
+		branches: collectRustBranches(ctx, source, node, body, branchBudget, scope.conditional),
 	}, true
 }
 

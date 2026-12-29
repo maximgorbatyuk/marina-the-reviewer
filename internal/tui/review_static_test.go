@@ -280,12 +280,19 @@ func TestStaticReportIncludesFileMetricsAndCoverage(t *testing.T) {
 			Range: staticanalysis.Range{StartLine: 5, StartColumn: 1}, Severity: staticanalysis.Warning,
 			RuleID: staticanalysis.MaxFunctionLines, Base: &base, Head: &head, Delta: &delta,
 			Threshold: &staticanalysis.Threshold{Kind: staticanalysis.UpperBound, Value: 60},
+		}, {
+			Path: "sample.go", DeclaringType: "Service", Symbol: "Handle", RuleID: staticanalysis.IdenticalBranches,
+			Range: staticanalysis.Range{StartLine: 12, StartColumn: 3}, SymbolRange: &staticanalysis.Range{StartLine: 5, StartColumn: 1},
+			Related: []staticanalysis.RelatedLocation{{Path: "sample.go", Range: staticanalysis.Range{StartLine: 8, StartColumn: 2}}},
 		}},
 		Coverage: []staticanalysis.FileCoverage{{Path: "other.go", Status: "limited", Reason: "source_unavailable"}},
 	})
-	for _, expected := range []string{"Static analysis", "partial", "sample.go", "Service.Handle", "5:1", "MAX_FUNCTION_LINES", "Base 62 → Head 72 (+10)  maximum 60", "other.go — source unavailable"} {
+	for _, expected := range []string{"Static analysis", "partial", "sample.go", "Service.Handle", "5:1", "MAX_FUNCTION_LINES", "Base 62 → Head 72 (+10)  maximum 60", "Related sample.go:8:2", "other.go — source unavailable"} {
 		if !strings.Contains(out.String(), expected) {
 			t.Fatalf("static report omits %q: %q", expected, out.String())
 		}
+	}
+	if strings.Count(out.String(), "Service.Handle") != 1 {
+		t.Fatal("findings from the same method appeared in separate groups")
 	}
 }

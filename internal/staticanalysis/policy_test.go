@@ -125,9 +125,15 @@ severity.%[1]s = "error"
 		})
 	}
 	wantFormatting := []RuleID{MaxLineLength, TrailingWhitespace, MaxConsecutiveBlankLines, MissingFinalNewline}
+	wantBranches := []RuleID{DuplicateConditions, IdenticalBranches, DuplicateSwitchCases, EmptyCatch, EmptyConditionalBlock, NestedTernaryOperator}
 	if !reflect.DeepEqual(structuralRuleIDs(), wantMetrics) || !reflect.DeepEqual(formattingRuleIDs(), wantFormatting) ||
-		!reflect.DeepEqual(RuleIDs(), append(wantFormatting, wantMetrics...)) {
+		!reflect.DeepEqual(branchRuleIDs(), wantBranches) || !reflect.DeepEqual(RuleIDs(), append(append(wantFormatting, wantMetrics...), wantBranches...)) {
 		t.Fatal("rule scopes do not partition the registered rules in order")
+	}
+	for _, id := range wantBranches {
+		if _, err := parsePolicy([]byte(strings.ToLower(string(id)) + " = 1")); err == nil {
+			t.Errorf("accepted a numerical threshold for %s", id)
+		}
 	}
 }
 

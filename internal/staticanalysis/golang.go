@@ -42,11 +42,11 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 		return sourceMetrics{}, err
 	}
 	physical := fset.File(file.Pos())
-	lines, err := scanGoMetrics(ctx, source.Content, physical, sites)
+	lines, tokens, err := scanGoMetrics(ctx, source.Content, physical, sites)
 	if err != nil {
 		return sourceMetrics{}, err
 	}
-	if err := assignGoRanges(ctx, source.Content, physical, sites); err != nil {
+	if err := assignGoRanges(ctx, source.Content, physical, sites, tokens); err != nil {
 		return sourceMetrics{}, err
 	}
 	result := sourceMetrics{packageName: file.Name.Name, codeLines: len(lines), complete: true}
@@ -148,12 +148,19 @@ func goMetricReceiver(fields *ast.FieldList) string {
 	return ""
 }
 
-func assignGoRanges(ctx context.Context, source string, file *token.File, sites []goMetricSite) error {
+func assignGoRanges(ctx context.Context, source string, file *token.File, sites []goMetricSite, tokens []metricToken) error {
 	points := make([]metricPositionPoint, 0, 2*len(sites))
+	builder := branchBuilder{ctx: ctx, source: source, tokens: tokens, limited: len(tokens) > maxBranchTokensPerFile}
+	collector := goBranchCollector{ctx: ctx, file: file, remaining: maxBranchTokensPerFile}
 	for i := range sites {
 		site := &sites[i]
 		points = append(points, metricPositionPoint{file.Offset(site.node.Pos()), &site.position.StartLine, &site.position.StartColumn},
 			metricPositionPoint{file.Offset(site.node.End()), &site.position.EndLine, &site.position.EndColumn})
+		if !builder.limited {
+			builder.assign(collector.collect(site), &site.functionMetrics, &points)
+		} else {
+			builder.assign(branchEvidence{limited: true}, &site.functionMetrics, &points)
+		}
 	}
 	return assignMetricPositions(ctx, source, points)
 }

@@ -21,10 +21,11 @@ type analyzedSource struct {
 }
 
 type functionMatch struct {
-	file      string
-	function  functionMetrics
-	before    *functionMetrics
-	ambiguous bool
+	file        string
+	function    functionMetrics
+	before      *functionMetrics
+	ambiguous   bool
+	branchLines []symbolLineBand
 }
 
 type functionRef struct {
@@ -103,12 +104,31 @@ func matchFunctions(ctx context.Context, base, head []analyzedSource) ([]functio
 	}
 	pairs.markClosuresInEditedParents(ctx)
 	var matches []functionMatch
+	var priorPaths map[*functionMetrics]string
+	branchMaps := map[string][]symbolLineBand{}
 	for i, ref := range pairs.after {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if ref.file.report {
-			matches = append(matches, functionMatch{ref.file.path, *ref.function, pairs.matched[i], ref.blocked || pairs.uncertain[i]})
+			match := functionMatch{file: ref.file.path, function: *ref.function, before: pairs.matched[i], ambiguous: ref.blocked || pairs.uncertain[i]}
+			if !match.ambiguous && match.before != nil && len(ref.function.branchIssues) != 0 && len(match.before.branchIssues) != 0 {
+				if priorPaths == nil {
+					priorPaths = make(map[*functionMetrics]string, len(before))
+					for _, prior := range before {
+						priorPaths[prior.function] = prior.file.path
+					}
+				}
+				if ref.file.predecessor == priorPaths[match.before] {
+					positions, exists := branchMaps[ref.file.path]
+					if !exists {
+						positions = symbolLineMap(ctx, ref.file.hunks, false)
+						branchMaps[ref.file.path] = positions
+					}
+					match.branchLines = positions
+				}
+			}
+			matches = append(matches, match)
 		}
 	}
 	return matches, nil
@@ -237,7 +257,7 @@ func functionRefs(ctx context.Context, files []analyzedSource, basePaths, unknow
 		}
 		var lineMap []symbolLineBand
 		if head && pairPath != "" && file.language != Go && file.language != "" {
-			lineMap = symbolLineMap(ctx, file.hunks)
+			lineMap = symbolLineMap(ctx, file.hunks, true)
 		}
 		trackEnclosing := file.language == Java || file.language == CSharp
 		var enclosing []int
@@ -357,7 +377,7 @@ type symbolLineBand struct {
 	headStart, headEnd, baseStart int
 }
 
-func symbolLineMap(ctx context.Context, hunks []review.Hunk) []symbolLineBand {
+func symbolLineMap(ctx context.Context, hunks []review.Hunk, includeReplacements bool) []symbolLineBand {
 	var bands []symbolLineBand
 	base, head := 1, 1
 	add := func(start, end, previous int) {
@@ -384,13 +404,17 @@ func symbolLineMap(ctx context.Context, hunks []review.Hunk) []symbolLineBand {
 			case '+':
 				head++
 			case ' ':
-				add(newStart, newStart+min(base-oldStart, head-newStart), oldStart)
+				if includeReplacements {
+					add(newStart, newStart+min(base-oldStart, head-newStart), oldStart)
+				}
 				add(head, head+1, base)
 				base, head = base+1, head+1
 				oldStart, newStart = base, head
 			}
 		}
-		add(newStart, newStart+min(base-oldStart, head-newStart), oldStart)
+		if includeReplacements {
+			add(newStart, newStart+min(base-oldStart, head-newStart), oldStart)
+		}
 	}
 	add(head, math.MaxInt, base)
 	return bands

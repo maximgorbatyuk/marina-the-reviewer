@@ -29,6 +29,12 @@ const (
 	MaxLocalVariables        RuleID = "MAX_LOCAL_VARIABLES"
 	MaxSwitchCases           RuleID = "MAX_SWITCH_CASES"
 	MaxCallChainLength       RuleID = "MAX_CALL_CHAIN_LENGTH"
+	DuplicateConditions      RuleID = "DUPLICATE_CONDITIONS"
+	IdenticalBranches        RuleID = "IDENTICAL_BRANCHES"
+	DuplicateSwitchCases     RuleID = "DUPLICATE_SWITCH_CASES"
+	EmptyCatch               RuleID = "EMPTY_CATCH"
+	EmptyConditionalBlock    RuleID = "EMPTY_CONDITIONAL_BLOCK"
+	NestedTernaryOperator    RuleID = "NESTED_TERNARY_OPERATOR"
 )
 
 // Severity describes the configured importance of a finding.
@@ -68,6 +74,7 @@ type ruleGroup uint8
 const (
 	formattingRule ruleGroup = iota
 	structuralRule
+	branchRule
 )
 
 type ruleDefinition struct {
@@ -227,6 +234,16 @@ var ruleDefinitions = [...]ruleDefinition{
 			Enabled: defaultStructuralMetricEnabled, Severity: defaultStructuralMetricSeverity, Threshold: defaultMaxCallChainLength,
 		},
 	},
+	{DuplicateConditions, branchRule, "Repeated stable conditions in the same chain.", "", 0, 0, defaultBranchRule()},
+	{IdenticalBranches, branchRule, "Nonempty conditional branches with identical code.", "", 0, 0, defaultBranchRule()},
+	{DuplicateSwitchCases, branchRule, "Separate selection branches with identical code.", "", 0, 0, defaultBranchRule()},
+	{EmptyCatch, branchRule, "Catch blocks without executable instructions.", "", 0, 0, defaultBranchRule()},
+	{EmptyConditionalBlock, branchRule, "Explicit conditional branches without executable instructions.", "", 0, 0, defaultBranchRule()},
+	{NestedTernaryOperator, branchRule, "Ternary operators nested inside another ternary.", "", 0, 0, defaultBranchRule()},
+}
+
+func defaultBranchRule() RuleSettings {
+	return RuleSettings{Enabled: defaultBranchesEnabled, Severity: defaultBranchesSeverity}
 }
 
 func (rule ruleDefinition) key() string {
@@ -254,6 +271,8 @@ func RuleIDs() []RuleID {
 func formattingRuleIDs() []RuleID { return ruleIDsInGroup(formattingRule) }
 
 func structuralRuleIDs() []RuleID { return ruleIDsInGroup(structuralRule) }
+
+func branchRuleIDs() []RuleID { return ruleIDsInGroup(branchRule) }
 
 func ruleIDsInGroup(group ruleGroup) []RuleID {
 	var ids []RuleID

@@ -16,18 +16,32 @@ func writeStaticReviewReport(out *strings.Builder, report staticanalysis.Result)
 		out.WriteString("No static findings.\n")
 	}
 	var path, owner, symbol string
+	var declarationLine, declarationColumn int
 	for _, finding := range report.Findings {
 		if finding.Path != path {
 			path, owner, symbol = finding.Path, "", ""
+			declarationLine, declarationColumn = 0, 0
 			fmt.Fprintf(out, "\n%s\n", safeText(path))
 		}
-		if finding.DeclaringType != owner || finding.Symbol != symbol {
+		line, column := 0, 0
+		if finding.Symbol != "" {
+			position := finding.Range
+			if finding.SymbolRange != nil {
+				position = *finding.SymbolRange
+			}
+			line, column = position.StartLine, position.StartColumn
+		}
+		if finding.DeclaringType != owner || finding.Symbol != symbol || declarationLine != line || declarationColumn != column {
 			owner, symbol = finding.DeclaringType, finding.Symbol
+			declarationLine, declarationColumn = line, column
 			if name := strings.TrimPrefix(owner+"."+symbol, "."); name != "" {
 				fmt.Fprintf(out, "  %s\n", safeText(name))
 			}
 		}
 		fmt.Fprintf(out, "  %d:%d  %s  %s\n  %s\n", finding.Range.StartLine, finding.Range.StartColumn, safeText(string(finding.Severity)), safeText(string(finding.RuleID)), safeReviewText(finding.Message))
+		for _, related := range finding.Related {
+			fmt.Fprintf(out, "  Related %s:%d:%d\n", safeText(related.Path), related.Range.StartLine, related.Range.StartColumn)
+		}
 		if finding.Head != nil {
 			out.WriteString("  ")
 			if finding.Base != nil {
@@ -48,7 +62,7 @@ func writeStaticReviewReport(out *strings.Builder, report staticanalysis.Result)
 			fmt.Fprintf(out, "\nCoverage: %s — %s\n", safeText(file.Path), staticCoverageText(file.Reason))
 		}
 		for _, rule := range file.Rules {
-			if rule.Reason != "" && rule.Reason != file.Reason {
+			if rule.Status != "not_applicable" && rule.Reason != "" && rule.Reason != file.Reason {
 				fmt.Fprintf(out, "  %s — %s\n", safeText(string(rule.RuleID)), staticCoverageText(rule.Reason))
 			}
 		}

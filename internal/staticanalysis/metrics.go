@@ -244,12 +244,12 @@ func (hashes *metricSpanHashes) writeAt(offset int, kind, literal string, semico
 	}
 }
 
-func scanGoMetrics(ctx context.Context, source string, physical *token.File, sites []goMetricSite) ([]int, error) {
+func scanGoMetrics(ctx context.Context, source string, physical *token.File, sites []goMetricSite) ([]int, []metricToken, error) {
 	bodies := metricSpanHashes{pending: make([]metricHashSpan, len(sites)), nested: "nested body"}
 	types := metricSpanHashes{nested: "nested type"}
 	for i := range sites {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		site := &sites[i]
 		bodies.pending[i] = goSpan(physical, site.body, &site.fingerprint)
@@ -260,7 +260,7 @@ func scanGoMetrics(ctx context.Context, source string, physical *token.File, sit
 			entries := make([]goSignatureField, len(fields.List))
 			for j, field := range fields.List {
 				if err := ctx.Err(); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				entries[j].count = max(len(field.Names), 1)
 				types.pending = append(types.pending, goSpan(physical, field.Type, &entries[j].identity))
@@ -274,6 +274,7 @@ func scanGoMetrics(ctx context.Context, source string, physical *token.File, sit
 	var lexer scanner.Scanner
 	lexer.Init(file, []byte(source), nil, 0)
 	var lines []int
+	var tokens []metricToken
 	lastOffset, physicalLine, semicolons := 0, 1, 0
 	for ctx.Err() == nil {
 		pos, kind, literal := lexer.Scan()
@@ -297,11 +298,18 @@ func scanGoMetrics(ctx context.Context, source string, physical *token.File, sit
 			semicolons--
 		}
 		kindName := kind.String()
+		if len(tokens) <= maxBranchTokensPerFile {
+			value := literal
+			if value == "" {
+				value = kindName
+			}
+			tokens = append(tokens, metricToken{offset, offset + len(value), value})
+		}
 		bodies.writeAt(offset, kindName, literal, semicolons)
 		types.writeAt(offset, kindName, literal, semicolons)
 		semicolons = 0
 	}
-	return lines, ctx.Err()
+	return lines, tokens, ctx.Err()
 }
 
 func markGoCodeLines(lines []int, line int, kind token.Token, literal string) []int {

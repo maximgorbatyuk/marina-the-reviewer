@@ -19,4 +19,6 @@ const (
 	defaultFormattingSeverity       = Info
 	defaultStructuralMetricEnabled  = true
 	defaultStructuralMetricSeverity = Warning
+	defaultBranchesEnabled          = true
+	defaultBranchesSeverity         = Warning
 )

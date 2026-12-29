@@ -251,7 +251,8 @@ func TestStaticCSharpPrimaryConstructorCoverage(t *testing.T) {
 		return result
 	}
 	bodyRules := []RuleID{MaxFunctionLines, MaxCyclomaticComplexity, MaxNestingDepth, MaxBooleanOperators,
-		MaxCognitiveComplexity, MaxNestedLoops, MaxLocalVariables, MaxSwitchCases, MaxCallChainLength}
+		MaxCognitiveComplexity, MaxNestedLoops, MaxLocalVariables, MaxSwitchCases, MaxCallChainLength,
+		DuplicateConditions, IdenticalBranches, DuplicateSwitchCases, EmptyCatch, EmptyConditionalBlock, NestedTernaryOperator}
 	assertLimits := func(result Result) {
 		t.Helper()
 		if result.Status != Partial {
