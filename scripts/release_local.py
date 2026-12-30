@@ -28,6 +28,12 @@ def run(*command, cwd=None, capture=False, env=None):
     return result.stdout.strip() if capture else None
 
 
+def git_identity(account):
+    login = account["login"]
+    email = f"{account['id']}+{login}@users.noreply.github.com"
+    return ["-c", f"user.name={login}", "-c", f"user.email={email}"]
+
+
 def extract_binary(archive, member, destination):
     with tarfile.open(archive, "r:gz") as bundle:
         entry = bundle.getmember(member)
@@ -98,7 +104,7 @@ def build_release(repo, state):
     return assets
 
 
-def validate_formula(head, version, commit):
+def validate_formula(source, head, version, commit):
     env = {**os.environ, "HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_INSTALL_CLEANUP": "1", "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK": "1"}
     tap = PACKAGE.rsplit("/", 1)[0]
     run("brew", "tap", tap, env=env)
@@ -107,7 +113,7 @@ def validate_formula(head, version, commit):
         raise ValueError(f"The Homebrew tap checkout has local changes: {checkout}")
     branch = run("git", "branch", "--show-current", cwd=checkout, capture=True)
     original = run("git", "rev-parse", "HEAD", cwd=checkout, capture=True)
-    run(*GIT, "fetch", "--no-tags", f"{GITHUB}/{homebrew.TAP}.git", head, cwd=checkout)
+    run("git", "fetch", "--no-tags", str(source), head, cwd=checkout)
     run("git", "switch", "--detach", head, cwd=checkout)
     try:
         trust = subprocess.run(["brew", "command", "trust"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -128,23 +134,39 @@ def validate_formula(head, version, commit):
         run("git", "switch", *restore, cwd=checkout)
 
 
-def publish_tap(tag, commit):
+def publish_tap(tag, commit, account):
     version = homebrew.release_version(tag)
     formula = homebrew.release_formula(tag, commit)
-    prepared = homebrew.prepare_update(version, formula, create_pr=False)
-    if prepared["changed"]:
-        head = prepared["head_sha"]
-        validate_formula(head, version, commit)
+    url = f"{GITHUB}/{homebrew.TAP}.git"
+    ref = f"repos/{homebrew.TAP}/git/ref/heads/main"
+    base = homebrew.api(ref)["object"]["sha"]
+    current, _ = homebrew.formula_at(base)
+    reason = homebrew.skip_reason(current, version, formula)
+    if reason == "unchanged":
+        print(f"The Homebrew tap already contains {tag}", flush=True)
+        return
+    if reason == "newer_version":
+        raise ValueError("The Homebrew tap already has a newer version")
+
+    with tempfile.TemporaryDirectory(prefix="marina-release-tap-") as temporary:
+        checkout = pathlib.Path(temporary) / "tap"
+        run(*GIT, "clone", "--no-checkout", "--single-branch", "--branch", "main", url, str(checkout))
+        run("git", "switch", "--detach", base, cwd=checkout)
+        path = checkout / homebrew.FORMULA
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(formula)
+        run("git", "add", "--", homebrew.FORMULA, cwd=checkout)
+        run("git", *git_identity(account), "commit", "-m", f"chore: update marinadoreview to {version}", "--", homebrew.FORMULA, cwd=checkout)
+        head = run("git", "rev-parse", "HEAD", cwd=checkout, capture=True)
+        validate_formula(checkout, head, version, commit)
         if homebrew.release_formula(tag, commit) != formula:
             raise ValueError("Release assets changed during Homebrew validation")
-        published = homebrew.publish_update(version, formula, head, use_pr=False)
-        if published["published"]:
-            print(f"Published Homebrew formula at {head}", flush=True)
-            return
-        prepared = published
-    if prepared["reason"] != "unchanged":
-        raise ValueError("The Homebrew tap already has a newer version")
-    print(f"The Homebrew tap already contains {tag}", flush=True)
+        if homebrew.api(ref)["object"]["sha"] != base:
+            raise ValueError("Homebrew tap main changed during validation; rerun the publisher")
+        run(*GIT, "push", "origin", f"{head}:refs/heads/main", cwd=checkout)
+    if homebrew.api(ref)["object"]["sha"] != head:
+        raise ValueError("Cannot verify the published Homebrew formula commit")
+    print(f"Published Homebrew formula at {head}", flush=True)
 
 
 def release_from_main(repo, account, publish):
@@ -155,9 +177,7 @@ def release_from_main(repo, account, publish):
     release = existing_release(tag)
     if release is None:
         if not state["exists"]:
-            login = account["login"]
-            email = f"{account['id']}+{login}@users.noreply.github.com"
-            run("git", "-c", f"user.name={login}", "-c", f"user.email={email}", "tag", "-a", tag, "-m", f"Release {version}", cwd=repo)
+            run("git", *git_identity(account), "tag", "-a", tag, "-m", f"Release {version}", cwd=repo)
         if run("git", "cat-file", "-t", f"refs/tags/{tag}", cwd=repo, capture=True) != "tag":
             raise ValueError(f"Existing {tag} is not an annotated tag")
         assets = build_release(repo, state)
@@ -187,7 +207,7 @@ def release_from_main(repo, account, publish):
         raise ValueError("Release tag does not point to the selected commit")
     print(f"Verified GitHub Release {GITHUB}/{homebrew.REPOSITORY}/releases/tag/{tag}", flush=True)
     if publish:
-        publish_tap(tag, commit)
+        publish_tap(tag, commit, account)
 
 
 def main():

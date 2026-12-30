@@ -43,8 +43,10 @@ class MarinaTheReviewer < Formula
       model = { checkedBlockIds: ids, findings: [], strengths: [], unconfirmedDependencies: [] }
       (testpath/"repo/model.json").write(JSON.generate(model))
       system bin/"marinadoreview", "validate", "--input", "batch.json", "--model-output", "model.json",
-             "--format", "marina-v3", "--output", "validated.json"
-      assert_equal true, JSON.parse((testpath/"repo/validated.json").read).fetch("isComplete")
+             "--output", "validated.json"
+      validated = JSON.parse((testpath/"repo/validated.json").read)
+      assert_equal "ReviewResult", validated.fetch("kind")
+      assert_equal "complete", validated.fetch("status")
     end
   end
 end

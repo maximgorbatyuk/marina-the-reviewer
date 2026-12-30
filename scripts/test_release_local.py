@@ -73,7 +73,7 @@ class LocalReleaseTests(unittest.TestCase):
              patch.object(self.local.homebrew, "api", side_effect=self.api), \
              patch.object(self.local, "publish_tap") as tap:
             self.local.release_from_main(self.repo, ACCOUNT, publish=True)
-        tap.assert_called_once_with(TAG, self.commit)
+        tap.assert_called_once_with(TAG, self.commit, ACCOUNT)
 
     def test_dry_run_builds_without_pushing_tag_or_publishing(self):
         with patch.object(self.local, "existing_release", return_value=None), \
@@ -93,7 +93,7 @@ class LocalReleaseTests(unittest.TestCase):
              patch.object(self.local, "build_release") as build, patch.object(self.local, "publish_tap") as tap:
             self.local.release_from_main(self.repo, ACCOUNT, publish=True)
         build.assert_not_called()
-        tap.assert_called_once_with(TAG, self.commit)
+        tap.assert_called_once_with(TAG, self.commit, ACCOUNT)
 
     def test_failed_build_never_pushes_a_tag(self):
         with patch.object(self.local, "existing_release", return_value=None), \
@@ -129,49 +129,47 @@ class LocalReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, ARCHIVES[0]):
             self.local.verified_assets(self.dist, VERSION)
 
-    def test_formula_validation_failure_prevents_tap_publication(self):
-        head = "e" * 40
-        with patch.object(self.local.homebrew, "release_formula", return_value="verified formula"), \
-             patch.object(self.local.homebrew, "prepare_update", return_value={"changed": True, "head_sha": head}), \
-             patch.object(self.local, "validate_formula", side_effect=ValueError("brew test failed")) as validate, \
-             patch.object(self.local.homebrew, "publish_update") as publish:
-            with self.assertRaisesRegex(ValueError, "brew test failed"):
-                self.local.publish_tap(TAG, self.commit)
-        validate.assert_called_once_with(head, VERSION, self.commit)
-        publish.assert_not_called()
-
-    def test_brew_failure_restores_the_previous_tap_branch(self):
-        self.git("switch", "-c", "formula-candidate")
-        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "Formula candidate")
-        head = self.git("rev-parse", "HEAD")
-        self.git("switch", "main")
-        self.git("push", "origin", "formula-candidate")
+    def publish_test_formula(self, validation_error=None):
+        formula = "verified formula\n"
         original_run = self.local.run
-        original_subprocess_run = subprocess.run
 
         def run(*args, **kwargs):
-            if args[0] == "brew":
-                if args[1] == "--repository":
-                    return str(self.repo)
-                if args[1] == "list":
-                    return ""
-                if args[1] == "test":
-                    self.assertEqual(self.git("rev-parse", "HEAD"), head)
-                    self.assertEqual(self.git("branch", "--show-current"), "")
-                    raise subprocess.CalledProcessError(1, args)
-                self.assertIn(args[1], ("tap", "install"))
-                return None
-            if "fetch" in args:
-                return original_run("git", "fetch", "--no-tags", "origin", head, **kwargs)
+            url = f"https://github.com/{self.local.homebrew.TAP}.git"
+            args = tuple(str(self.remote) if arg == url else arg for arg in args)
             return original_run(*args, **kwargs)
 
-        def subprocess_run(args, **kwargs):
-            if args == ["brew", "command", "trust"]:
-                return subprocess.CompletedProcess(args, 1)
-            return original_subprocess_run(args, **kwargs)
+        def api(path):
+            self.assertEqual(path, f"repos/{self.local.homebrew.TAP}/git/ref/heads/main")
+            return {"object": {"sha": self.git("ls-remote", "origin", "refs/heads/main").split()[0]}}
 
-        with patch.object(self.local, "run", side_effect=run), patch.object(subprocess, "run", side_effect=subprocess_run):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.local.validate_formula(head, VERSION, self.commit)
+        def validate(checkout, head, version, commit):
+            self.assertEqual((version, commit), (VERSION, self.commit))
+            self.assertEqual(original_run("git", "rev-parse", "HEAD", cwd=checkout, capture=True), head)
+            self.assertEqual((checkout / self.local.homebrew.FORMULA).read_text(), formula)
+            self.assertEqual(self.git("ls-remote", "--heads", "origin"), f"{self.commit}\trefs/heads/main")
+            if validation_error:
+                raise validation_error
+
+        with patch.object(self.local, "run", side_effect=run), \
+             patch.object(self.local, "validate_formula", side_effect=validate), \
+             patch.object(self.local.homebrew, "release_formula", return_value=formula), \
+             patch.object(self.local.homebrew, "formula_at", return_value=(None, None)), \
+             patch.object(self.local.homebrew, "api", side_effect=api):
+            self.local.publish_tap(TAG, self.commit, ACCOUNT)
+
+    def test_formula_publication_pushes_only_the_validated_commit_to_tap_main(self):
+        self.publish_test_formula()
+        refs = self.git("ls-remote", "--heads", "origin").splitlines()
+        self.assertEqual(len(refs), 1)
+        head, ref = refs[0].split()
+        self.assertEqual(ref, "refs/heads/main")
+        self.assertEqual(self.git("--git-dir", str(self.remote), "rev-parse", f"{head}^"), self.commit)
+        self.assertEqual(self.git("--git-dir", str(self.remote), "diff-tree", "--no-commit-id", "--name-only", "-r", head), self.local.homebrew.FORMULA)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.commit)
+
+    def test_formula_validation_failure_leaves_tap_main_at_its_previous_commit(self):
+        with self.assertRaisesRegex(ValueError, "brew test failed"):
+            self.publish_test_formula(ValueError("brew test failed"))
+        self.assertEqual(self.git("ls-remote", "--heads", "origin"), f"{self.commit}\trefs/heads/main")
         self.assertEqual(self.git("branch", "--show-current"), "main")
         self.assertEqual(self.git("rev-parse", "HEAD"), self.commit)

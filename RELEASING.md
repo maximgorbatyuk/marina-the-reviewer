@@ -40,7 +40,7 @@ python3 scripts/release_local.py --publish
 
 The script takes `VERSION` from the current GitHub `main` commit in a temporary checkout. It checks and builds the release, verifies the archive checksums, and runs the native binary. With `--publish`, it pushes the annotated tag and creates a GitHub Release with the four binary archives, the source archive, and `checksums.txt`. Omit `--publish` to run the build and checks locally. GitHub Actions can also start from the tag push and release publication. Retrying reuses a complete GitHub Release on the same commit.
 
-The script prepares the formula branch, temporarily checks out its exact commit in the local tap, and installs or reinstalls the formula for validation. It runs `brew test`, `brew style`, and `brew audit --strict --online`, checks the installed binary's version and commit, and restores the original tap checkout. After the checks pass, it publishes the validated formula to the tap's default branch.
+The script commits the formula in a temporary local clone of the tap and checks out that exact commit in the local Homebrew tap for validation. It installs or reinstalls the formula, runs `brew test`, `brew style`, and `brew audit --strict --online`, checks the installed binary's version and commit, and restores the original tap checkout. After the checks pass, it fast-forwards the tap's `main` branch directly to the validated commit.
 
 ## Manual Homebrew recovery
 
