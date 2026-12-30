@@ -49,6 +49,11 @@ func (r bundleReview) resumeStatic(ctx context.Context, stop staticanalysis.Seve
 	if stage == nil || stage.Mode != r.mode || stop != "" && stage.StopBeforeAI != stop {
 		return nil, phaseIdentity, errors.New("saved static mode or stop threshold differs from the invocation")
 	}
+	if r.bundle.Manifest.AIInvocationSHA256 == "" {
+		if err := saveStaticBundleInvocation(ctx, r.bundle); err != nil {
+			return nil, phaseIdentity, err
+		}
+	}
 	return stage, "", nil
 }
 
@@ -79,7 +84,7 @@ func (r bundleReview) buildStatic(ctx context.Context, cwd string, stop statican
 			return e
 		}
 		committed = true
-		return nil
+		return saveStaticBundleInvocation(context.WithoutCancel(ctx), bundle)
 	}); err != nil {
 		return nil, committed, phaseStatic, err
 	}

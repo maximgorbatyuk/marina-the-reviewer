@@ -159,6 +159,15 @@ func (b *BundleStore) SaveManifestContext(ctx context.Context) error {
 	return runstore.AtomicJSONContext(ctx, filepath.Join(b.Directory, BundleManifestFile), b.Manifest)
 }
 
+// SaveInvocationManifestContext keeps the in-memory identity on the last saved manifest if a write fails.
+func (b *BundleStore) SaveInvocationManifestContext(ctx context.Context, manifest ArtifactBundle) error {
+	if err := runstore.AtomicJSONContext(ctx, filepath.Join(b.Directory, BundleManifestFile), manifest); err != nil {
+		return err
+	}
+	b.Manifest = manifest
+	return nil
+}
+
 // SaveSnapshot uses a background context for callers without cancellation support.
 func (b *BundleStore) SaveSnapshot(snapshot Snapshot) error {
 	return b.SaveSnapshotContext(context.Background(), snapshot)
@@ -232,18 +241,8 @@ func (b *BundleStore) SaveStaticStageContext(ctx context.Context, snapshot Snaps
 	b.Manifest.BaseSha, b.Manifest.StartSha, b.Manifest.HeadSha = source.BaseSha, source.StartSha, source.HeadSha
 	b.Manifest.Mode, b.Manifest.StaticDigest = stage.Mode, stage.Digest
 	b.Manifest.RepositorySHA256 = review.Hash(repository)
-	b.Manifest.InvocationSha256 = b.staticInvocationHash()
+	b.Manifest.InvocationSha256 = review.Hash(string(b.StaticInvocationBytes()))
 	return b.SaveManifestContext(ctx)
-}
-
-func (b *BundleStore) staticInvocationHash() string {
-	m := b.Manifest
-	data, _ := json.Marshal(struct {
-		Mode                                        ReviewMode
-		Repository, Base, Start, Head, StaticDigest string
-		Policy                                      BundleResourcePolicy
-	}{m.Mode, m.RepositorySHA256, m.BaseSha, m.StartSha, m.HeadSha, m.StaticDigest, m.ResourcePolicy})
-	return review.Hash("static-bundle-v1\n" + string(data))
 }
 
 func (b *BundleStore) hasStaticStage() bool {
@@ -269,8 +268,14 @@ func (b *BundleStore) staticStageForSource(ctx context.Context, source review.Sn
 	}
 	m := b.Manifest
 	ref, ok := m.Entries[EntryStatic]
+	validInvocation := m.InvocationSha256 == b.legacyStaticInvocationHash()
+	if m.AIInvocationSHA256 == "" {
+		validInvocation = validInvocation || m.InvocationSha256 == review.Hash(string(b.StaticInvocationBytes()))
+	} else {
+		validInvocation = m.Mode == ModeAll && (validInvocation || m.InvocationSha256 == m.AIInvocationSHA256)
+	}
 	if !ok || m.Mode != ModeStatic && m.Mode != ModeAll || m.RepositorySHA256 == "" ||
-		m.StaticDigest == "" || m.InvocationSha256 != b.staticInvocationHash() ||
+		m.StaticDigest == "" || !validInvocation ||
 		m.BaseSha != source.BaseSha || m.StartSha != source.StartSha || m.HeadSha != source.HeadSha {
 		return nil, errors.New("saved static bundle identity is invalid")
 	}

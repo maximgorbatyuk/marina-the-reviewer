@@ -135,8 +135,6 @@ const (
 	jsonRunID                       = "runId"
 	jsonPassID                      = "passId"
 	jsonStaticRef                   = "staticRef"
-	bundleAIInvocationFile          = "ai-invocation.json"
-	bundleInvocationFile            = "invocation.json"
 	bundleExecutionDir              = "execution"
 	bundleContentDir                = "content"
 	bundleManifestFile              = engine.BundleManifestFile

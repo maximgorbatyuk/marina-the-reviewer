@@ -33,6 +33,9 @@ func (o bundleOutput) archive(ctx context.Context, fail bundleFailure) int {
 	if bundle.Manifest.InvocationSha256 != identity {
 		return fail(phaseArchive, errors.New("saved bundle identity changed while opening its archive"))
 	}
+	if _, err := bundle.InvocationBytesContext(ctx); err != nil {
+		return fail(phaseArchive, err)
+	}
 	archive, stage, err := prepareBundleArchive(ctx, bundle, a)
 	if err != nil {
 		return fail(phaseArchive, err)

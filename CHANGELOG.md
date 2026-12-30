@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Write one `invocation.json` in every review bundle. Bind both AI invocation hashes in `all` mode to that file so Marina can import bundles with static findings.
+- Preserve invocation metadata during export and resume, including reviews stopped before AI.
+
 ## 0.4.0
 
 - Run static analysis before AI in `review --mode all`, or use `--mode static` for an offline review. Set `--stop-before-ai-on` to stop at the chosen severity before provider setup.

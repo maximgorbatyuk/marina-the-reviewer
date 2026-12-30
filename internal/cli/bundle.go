@@ -265,7 +265,7 @@ func validateBundleOutput(directory, path string) error {
 		return errors.New(bundleOutputProtected)
 	}
 	for _, name := range []string{
-		bundleManifestFile, runPlanFile, bundleInvocationFile, bundleAIInvocationFile,
+		bundleManifestFile, runPlanFile, engine.BundleInvocationFile, engine.LegacyBundleAIInvocationFile,
 		writerLockFile, runStateFile, bundleContentDir, bundleExecutionDir,
 	} {
 		protected := filepath.Join(directory, name)

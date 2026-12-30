@@ -15,8 +15,52 @@ import (
 	"testing"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/runstore"
 )
+
+func assertBundleInvocation(t *testing.T, dir string, manifest engine.ArtifactBundle, version int) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "invocation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest := review.Hash(string(raw)); digest != manifest.InvocationSha256 ||
+		manifest.AIInvocationSHA256 != "" && digest != manifest.AIInvocationSHA256 {
+		t.Fatalf("invocation digest %s does not match the manifest", digest)
+	}
+	var invocation struct {
+		Version          int
+		BaseSha          string
+		StartSha         string
+		HeadSha          string
+		ResourcePolicy   engine.BundleResourcePolicy
+		Repository       string
+		RepositorySha256 string
+		Mode             engine.ReviewMode
+		StaticDigest     string
+		PolicySha256     string
+		TaskSha256       string
+		Route            json.RawMessage
+	}
+	if err = json.Unmarshal(raw, &invocation); err != nil || invocation.Version != version ||
+		invocation.BaseSha != manifest.BaseSha || invocation.StartSha != manifest.StartSha ||
+		invocation.HeadSha != manifest.HeadSha || invocation.ResourcePolicy != manifest.ResourcePolicy {
+		t.Fatalf("incorrect invocation metadata: %s: %v", raw, err)
+	}
+	if version == 1 && (invocation.Mode != manifest.Mode || invocation.StaticDigest != manifest.StaticDigest ||
+		invocation.RepositorySha256 != manifest.RepositorySHA256) {
+		t.Fatal("invocation does not describe the committed static stage")
+	}
+	if version == 2 && (invocation.Repository == "" || invocation.PolicySha256 == "" ||
+		invocation.TaskSha256 == "" || len(invocation.Route) == 0) {
+		t.Fatal("AI invocation is missing frozen provider inputs")
+	}
+	if _, err = os.Lstat(filepath.Join(dir, "ai-invocation.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected alternate invocation metadata file: %v", err)
+	}
+	return raw
+}
 
 func staticBundleArguments(t *testing.T, cwd string) ([]string, string) {
 	t.Helper()
@@ -62,6 +106,7 @@ func TestBundleLocalAnalysisAndStoppedArchive(t *testing.T) {
 				args = append(args, "--stop-before-ai-on", "warning")
 			}
 			first := invokeStaticBundle(t, cwd, tc.code, args...)
+			invocation := assertBundleInvocation(t, dir, first, 1)
 			ref := first.Entries["static"]
 			if ref.Sha256 == "" || first.Entries["snapshot"].Sha256 == "" || first.Entries["plan"].Sha256 != "" || first.Entries["result"].Sha256 != "" || first.FinishedAt == nil {
 				t.Fatalf("expected a finished local result without a plan or model result: %+v", first)
@@ -73,6 +118,9 @@ func TestBundleLocalAnalysisAndStoppedArchive(t *testing.T) {
 				t.Fatal(err)
 			}
 			reopened := invokeStaticBundle(t, cwd, tc.code, args...)
+			if !bytes.Equal(invocation, assertBundleInvocation(t, dir, reopened, 1)) {
+				t.Fatal("static resume changed invocation metadata")
+			}
 			if reopened.InvocationSha256 != first.InvocationSha256 || reopened.Entries["static"].Sha256 != ref.Sha256 || !reopened.FinishedAt.Equal(*first.FinishedAt) {
 				t.Fatal("resuming changed the saved local result")
 			}
@@ -91,6 +139,9 @@ func TestBundleLocalAnalysisAndStoppedArchive(t *testing.T) {
 				t.Fatalf("invalid local archive %s: %v", data, err)
 			}
 			exported := invokeStaticBundle(t, cwd, 0, "archive", "--artifacts-dir", exportDir)
+			if !bytes.Equal(invocation, assertBundleInvocation(t, exportDir, exported, 1)) {
+				t.Fatal("static export changed invocation metadata")
+			}
 			if exported.Entries["static"].Sha256 != ref.Sha256 {
 				t.Fatal("export dropped the static result reference")
 			}
@@ -129,6 +180,7 @@ func TestBundleAllReusesStaticStageAfterRoutingFailureAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := saved.Manifest.Entries["static"]
+	staticInvocation := assertBundleInvocation(t, dir, saved.Manifest, 1)
 	if ref.Sha256 == "" || saved.Manifest.Entries["plan"].Sha256 != "" {
 		t.Fatal("routing failure lost the local result or wrote an executable plan")
 	}
@@ -171,6 +223,10 @@ func TestBundleAllReusesStaticStageAfterRoutingFailureAndResume(t *testing.T) {
 	}
 	first := invokeStaticBundle(t, cwd, 0, args...)
 	second := invokeStaticBundle(t, cwd, 0, args...)
+	aiInvocation := assertBundleInvocation(t, dir, second, 2)
+	if second.AIInvocationSHA256 == "" || second.Entries["result"].Sha256 == "" {
+		t.Fatal("combined review is missing AI metadata or result")
+	}
 	if calls.Load() != 1 || first.Entries["static"].Sha256 != ref.Sha256 || second.Entries["static"].Sha256 != ref.Sha256 || second.PlanHash != first.PlanHash {
 		t.Fatal("resume changed local/AI identity or repeated a paid request")
 	}
@@ -178,19 +234,31 @@ func TestBundleAllReusesStaticStageAfterRoutingFailureAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stage, err := bundle.StaticStageContext(t.Context())
+	if err != nil || stage == nil || len(stage.Report.Findings) == 0 {
+		t.Fatalf("entries.static did not retain the expected findings: %v", err)
+	}
 	planRef := bundle.Manifest.Entries["plan"]
-	identity := bundle.Manifest.AIInvocationSHA256
+	invocationPath := filepath.Join(dir, "invocation.json")
+	bundle.Manifest.InvocationSha256 = saved.Manifest.InvocationSha256
 	delete(bundle.Manifest.Entries, "plan")
 	bundle.Manifest.AIInvocationSHA256 = ""
 	if err := bundle.SaveManifest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(invocationPath, staticInvocation, 0600); err != nil {
 		t.Fatal(err)
 	}
 	code, _, diagnostic = runStaticTestCLI(t, cwd, args...)
 	if code == 0 || !strings.Contains(diagnostic, "no committed AI invocation") || calls.Load() != 1 {
 		t.Fatal("provider artifacts with no saved AI invocation were accepted", diagnostic)
 	}
-	bundle.Manifest.Entries["plan"], bundle.Manifest.AIInvocationSHA256 = planRef, identity
+	bundle.Manifest = second
+	bundle.Manifest.Entries["plan"] = planRef
 	if err := bundle.SaveManifest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(invocationPath, aiInvocation, 0600); err != nil {
 		t.Fatal(err)
 	}
 	ref = bundle.Manifest.Entries["static"]
@@ -214,7 +282,7 @@ func TestBundleOutputProtectsCanonicalArtifactPaths(t *testing.T) {
 	if err := os.Mkdir(canonical, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"bundle.json", "BUNDLE.JSON", "state.json", "ai-invocation.json", "execution/result.json", "content/part.bin"} {
+	for _, name := range []string{"bundle.json", "BUNDLE.JSON", "state.json", "invocation.json", "ai-invocation.json", "execution/result.json", "content/part.bin"} {
 		if err := validateBundleOutput(directory, filepath.Join(canonical, name)); err == nil {
 			t.Errorf("accepted protected destination %s", name)
 		}
@@ -224,14 +292,16 @@ func TestBundleOutputProtectsCanonicalArtifactPaths(t *testing.T) {
 	}
 }
 
-type cancelAfterBundleStatic struct {
+type cancelAtBundlePhase struct {
 	bytes.Buffer
 	cancel context.CancelFunc
+	phase  string
+	status string
 }
 
-func (w *cancelAfterBundleStatic) Write(data []byte) (int, error) {
+func (w *cancelAtBundlePhase) Write(data []byte) (int, error) {
 	var progress struct{ Phase, Status string }
-	if err := json.Unmarshal(data, &progress); err == nil && progress.Phase == "static" && progress.Status == "completed" {
+	if err := json.Unmarshal(data, &progress); err == nil && progress.Phase == w.phase && progress.Status == w.status {
 		w.cancel()
 	}
 	return w.Buffer.Write(data)
@@ -246,7 +316,7 @@ func TestBundleCancellationAfterStaticKeepsSavedStage(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var output bytes.Buffer
-	diagnostic := &cancelAfterBundleStatic{cancel: cancel}
+	diagnostic := &cancelAtBundlePhase{cancel: cancel, phase: "static", status: "completed"}
 	if code := RunContext(ctx, args, bytes.NewReader(nil), &output, diagnostic); code != 130 {
 		t.Fatalf("exit %d: %s", code, diagnostic.String())
 	}
@@ -254,6 +324,7 @@ func TestBundleCancellationAfterStaticKeepsSavedStage(t *testing.T) {
 	if err := json.Unmarshal(output.Bytes(), &manifest); err != nil || manifest.Entries["static"].Sha256 == "" {
 		t.Fatal("cancellation lost the published local reference", err)
 	}
+	assertBundleInvocation(t, dir, manifest, 1)
 	bundle, err := engine.OpenBundle(dir, "")
 	if err != nil {
 		t.Fatal(err)

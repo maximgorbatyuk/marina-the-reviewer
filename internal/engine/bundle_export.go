@@ -22,6 +22,10 @@ func (b *BundleStore) ExportPublic(destination string) error {
 	if err != nil {
 		return err
 	}
+	invocation, err := b.InvocationBytesContext(context.Background())
+	if err != nil {
+		return err
+	}
 	parts := map[string]runstore.ContentPart{}
 	include := func(refs ...runstore.ContentRef) {
 		for _, ref := range refs {
@@ -116,6 +120,12 @@ func (b *BundleStore) ExportPublic(destination string) error {
 		}
 	}
 	manifest := b.Manifest
+	if invocation != nil {
+		if err = runstore.AtomicBytes(filepath.Join(destination, BundleInvocationFile), invocation); err != nil {
+			return err
+		}
+		manifest.InvocationSha256 = review.Hash(string(invocation))
+	}
 	exporter := Identity()
 	manifest.Exporter = &exporter
 	return runstore.AtomicJSON(filepath.Join(destination, "bundle.json"), manifest)
