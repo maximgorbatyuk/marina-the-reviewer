@@ -3,6 +3,7 @@
 /artifacts/
 /tmp/*_marinadoreview_report.html
 /docs/plans/
+/plans/
 *.test
 *.prof
 .DS_Store

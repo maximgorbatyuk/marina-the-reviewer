@@ -1,11 +1,123 @@
 package review
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestPrepareRecordsPinnedSymlinkSides(t *testing.T) {
+	d := t.TempDir()
+	target := filepath.Join(t.TempDir(), "outside.go")
+	const targetBody = "package outside\n"
+	if err := os.WriteFile(target, []byte(targetBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, d, "init", "-q")
+	gitTest(t, d, "config", "core.symlinks", "true")
+	gitTest(t, d, "config", "core.hooksPath", "/dev/null")
+	writeSource := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(d, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addLink := func(name, destination string) {
+		t.Helper()
+		if err := os.Symlink(destination, filepath.Join(d, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(name string) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(d, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSource("plain.go", "package base\n")
+	writeSource("to_link.go", "package regular\n")
+	addLink("retarget.go", "prior.go")
+	addLink("to_file.go", target)
+	gitTest(t, d, "add", ".")
+	gitTest(t, d, "commit", "-qm", "base")
+	base := gitTest(t, d, "rev-parse", "HEAD")
+	writeSource("plain.go", "package head\n")
+	addLink("added.go", target)
+	remove("to_link.go")
+	addLink("to_link.go", target)
+	remove("retarget.go")
+	addLink("retarget.go", target)
+	remove("to_file.go")
+	writeSource("to_file.go", "package regular\n")
+	gitTest(t, d, "add", ".")
+	gitTest(t, d, "commit", "-qm", "head")
+	head := gitTest(t, d, "rev-parse", "HEAD")
+	remove("retarget.go")
+	addLink("retarget.go", "dirty.go")
+
+	snapshot, err := Prepare(t.Context(), PrepareOptions{Repository: d, Base: base, Head: head, ExactBase: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateSnapshotContext(t.Context(), snapshot); err != nil {
+		t.Errorf("new snapshot does not validate: %v", err)
+	}
+	files := map[string]FileSnapshot{}
+	for _, file := range snapshot.Files {
+		files[file.NewPath] = file
+	}
+	for _, want := range []struct {
+		name, operation    string
+		base, head         string
+		baseLink, headLink bool
+	}{
+		{"added.go", "A", "", target, false, true},
+		{"retarget.go", "M", "prior.go", target, true, true},
+		{"to_link.go", "T", "package regular\n", target, false, true},
+		{"to_file.go", "T", target, "package regular\n", true, false},
+		{"plain.go", "M", "package base\n", "package head\n", false, false},
+	} {
+		t.Run(want.name, func(t *testing.T) {
+			file, exists := files[want.name]
+			if !exists || file.Operation != want.operation {
+				t.Fatalf("snapshot operation=%q, want %q", file.Operation, want.operation)
+			}
+			content := func(source *SourceSnapshot) string {
+				if source == nil {
+					return ""
+				}
+				return source.Content
+			}
+			if content(file.Base) != want.base || content(file.Head) != want.head {
+				t.Fatalf("snapshot used unpinned contents: base=%q head=%q", content(file.Base), content(file.Head))
+			}
+			if want.operation == "T" && (len(file.ChangedLines) != 2 ||
+				file.ChangedLines[0] != (ChangedLine{Revision: Base, Line: 1}) ||
+				file.ChangedLines[1] != (ChangedLine{Revision: Head, Line: 1})) {
+				t.Errorf("type change included lines outside its source: %+v", file.ChangedLines)
+			}
+			data, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(data, []byte(`"baseIsSymlink":true`)) != want.baseLink ||
+				bytes.Contains(data, []byte(`"headIsSymlink":true`)) != want.headLink ||
+				bytes.Contains(data, []byte(`"baseIsSymlink":false`)) ||
+				bytes.Contains(data, []byte(`"headIsSymlink":false`)) {
+				t.Errorf("expected base symlink=%t and head symlink=%t to be recorded only when true", want.baseLink, want.headLink)
+			}
+		})
+	}
+	if destination, err := os.Readlink(filepath.Join(d, "retarget.go")); err != nil || destination != "dirty.go" {
+		t.Fatalf("working tree link changed: %q, %v", destination, err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != targetBody {
+		t.Fatalf("external target changed: %q, %v", data, err)
+	}
+}
 
 func TestPrepareClassifiesExternalAndBinaryChanges(t *testing.T) {
 	d := t.TempDir()

@@ -193,7 +193,15 @@ marinadoreview review --repo . --base origin/dev --head HEAD \
 
 `--base` identifies the target tip. The CLI compares its merge-base with the pinned head and retains both comparison base and target tip. Update local refs before review if needed; no fetch runs automatically.
 
-Add `--with-ui` to `review` to save a static HTML report with the changed files, unified diff, and validated AI comments. A complete or partial review writes `tmp/<unix-timestamp>_<random-number>_marinadoreview_report.html` under the directory where you started the command. The CLI prints the absolute path to stderr and opens the file in your default browser. You can reopen it offline from that path. If the browser cannot start, the HTML file is still available. The CLI creates HTML reports only when `--with-ui` is set.
+Native `review` defaults to `--mode all`. It checks the pinned source locally before asking the AI provider and writes `CombinedReviewResult` with a `static` report and the available `ai` result. `--mode static` runs offline and returns `StaticReviewResult`. Use `--mode ai` for the standalone `ReviewResult` format. `--format marina-v3` defaults to `ai`.
+
+New static passes read `.marinadoreview/config.toml` in the working directory. `review --help` prints an example with built-in settings. `--stop-before-ai-on warning` stops an `all` review before provider setup when a local finding reaches that severity. `--fail-on` checks the final findings after execution.
+
+Source comments can produce informational `TODO_FIXME` findings. Enable the naming, magic-number, and commented-code rules through the `enabled` table. Set `allowed_magic_numbers` globally or per language. Static analysis skips recognized generated headers and files under `vendor` or `node_modules` by default. Use `include_generated`, `include_vendor`, and `exclude_path_prefixes` to adjust that scope.
+
+For the complete rule catalog, configuration examples, and coverage details, see the [static analysis guide](docs/static-analysis.md).
+
+Add `--with-ui` to `review` to save an HTML report with the unified diff and the available static and validated AI findings. The CLI writes `tmp/<unix-timestamp>_<random-number>_marinadoreview_report.html` under the directory where you started the command, prints the absolute path to stderr, and opens the file in your default browser. You can reopen it offline from that path. If the browser cannot start, the HTML file is still available.
 
 Expand **Review details** below the diff to see the redacted system prompt, total review time, and the model, elapsed time, and available token counts for each request. The report includes retries and fallback requests and marks token totals as partial when counts are missing.
 
@@ -215,6 +223,10 @@ marinadoreview run --input plan.json --run-dir ./review-run/my-change --output r
 
 Repeat the last command with the same plan and directory to reuse completed results. The private journal records actual provider/model/role, request hashes, attempts, usage, lineage and model outputs. API keys are excluded from plans, journals, results and events. A plan has a one-hour total execution deadline, including resume, plus a timeout for each request.
 
+If `state.json` is missing and the directory still contains its saved plan or events, `run` exits with code 5. A previous request may already have been sent. Preserve the directory for inspection. A deliberately new execution uses a clean directory. Deleting the whole directory removes the evidence required to distinguish it from a new run.
+
+Use `plan --mode all --input snapshot.json` to save the static report and its decision in a native plan alongside the AI batches. Later `run` calls use the saved decision and policy. The default `plan` command continues to create AI plans.
+
 Source, prompt, routing and budgets are fixed in a plan. Use `plan --input plan.json ...` to change them. `run` accepts credential overrides but rejects provider/model/routing/prompt/budget overrides. Changing the endpoint does not implicitly reuse its old token.
 
 ### Execution archives
@@ -234,9 +246,11 @@ marinadoreview archive --run-dir ./review-run/my-change --output recovered-archi
 
 `capabilities --json` reports `executionArchiveVersion: 1`. The archive has kind `ReviewExecutionArchive` and includes the native result, source commit IDs, the semantic plan hash, the SHA-256 of the saved `plan.json` bytes, work lineage, prepared inputs, candidate audit and each attempt. Attempts include a physical request ID shared with token statistics, the actual HTTP request and response payloads, model output as a string, usage, finish reason and safe diagnostics. Invalid or truncated model text remains a string. Credentials are redacted, including JSON-escaped values. HTTP bodies are read without an application size cutoff. `responsePayloadTruncated` marks a response that the transport did not finish reading; every received byte is retained. Archive and run-state document size limits still apply.
 
+Combined execution archives include `reviewStatus` for the overall review. The archive's `status` continues to describe AI execution. An archive with complete AI execution and partial static coverage has `status: "complete"` and `reviewStatus: "partial"`.
+
 The `archive` command reads a saved run without provider configuration or an AI request. It requires the run to be unlocked and rejects a changed plan or corrupt state. It can recover the native result when `result.json` was not written. A request interrupted before its final state was saved is reported as `unknown`; export does not retry it. Use the same saved plan and run directory to resume execution. Running `review` again creates a new plan and new review IDs.
 
-Archives and run state are private files with a 128 MiB limit. Snapshots, plans, inputs and native results keep the 64 MiB document limit. An oversized archive fails explicitly and preserves an existing output file. Archive output must be separate from input, result, event and run-state files. Keep the plan and run directory for recovery. Runs made before archive support can still resume, but export fails if an earlier attempt has no captured archive data. The existing native `ReviewResult` format and `marina-v3` export remain unchanged.
+Archives and run state are private files with a 128 MiB limit. Snapshots, plans, inputs and native results keep the 64 MiB document limit. An oversized archive fails explicitly and preserves an existing output file. Report, event and archive destinations must be separate from their inputs and private state files. Keep the plan and run directory for recovery. Runs made before archive support can still resume, but export fails if an earlier attempt has no captured archive data. The existing native `ReviewResult` format and `marina-v3` export remain unchanged.
 
 Primary overrides are available for one-shot reviews:
 
@@ -342,9 +356,11 @@ See [compatibility notes](docs/compatibility.md) for tested parity and parser di
 
 ## Analysis limits
 
-Java uses a lexical parser, with ambiguous dependencies left unresolved. It does not reproduce Marina AST symbol IDs, inherited/type-based overload resolution or move heuristics. Go uses the standard Go AST parser and a pinned local package index to select functions, receiver methods, types, values and direct dependencies. Both revisions include unchanged local Go source and module/workspace metadata; analysis does not run the reviewed project's Go toolchain or download dependencies. See [Go analysis](docs/go-analysis.md) for scope and offline verification.
+Local static metrics use syntax trees for Go, Java, C#, Rust, TypeScript and JavaScript. The report records structural coverage limits when source cannot be parsed or compared reliably. Formatting checks can still run on readable source. All parsers are bundled with the CLI and work from pinned Git objects.
 
-Unsupported Java, malformed Go and other languages use explicit block fallbacks. Missing blobs, binary/LFS content and submodules produce limitations and incomplete coverage when source is unavailable.
+For AI review, Java source selection uses a lexical parser and leaves ambiguous dependencies unresolved. Go source selection uses the standard Go AST and a pinned local package index for functions, receiver methods, types, values and direct dependencies. Both revisions include unchanged local Go source and module/workspace metadata. See [Go analysis](docs/go-analysis.md) for scope and offline verification.
+
+AI source selection uses explicit block fallbacks for unsupported Java syntax, malformed Go and other languages. Missing blobs, binary/LFS content and submodules produce limitations and incomplete coverage when source is unavailable.
 
 Token counts are conservative estimates, not provider tokenizer results. Planning reserves schema/output/safety capacity, and bounded replanning handles server context rejection. Large splits preserve primary lines without guessing a base/head alignment. Codex and Claude process executors are outside this HTTP release.
 
@@ -359,7 +375,8 @@ Token counts are conservative estimates, not provider tokenizer results. Plannin
 | 3 | Partial/incomplete review |
 | 4 | AI failure without a completed batch |
 | 5 | Invalid contract, source, state or output |
-| 10 | Complete review reached `--fail-on warning\|error\|critical` threshold |
+| 10 | Complete review reached a finding threshold or stopped before AI |
+| 124 | Deadline exceeded |
 | 130 | User cancellation |
 
 ## Development
@@ -375,5 +392,7 @@ go run scripts/generate_schemas.go
 `make fmt` applies `gofmt` and `goimports`. `make lint-config` validates the configuration against the pinned linter's schema. `make lint` validates that configuration, then checks formatting, the standard golangci-lint rules, and `revive` without changing files. Both `make build` and `make verify` require lint to pass before they run. CI installs the pinned linter and runs `make verify` on Linux and macOS. Set `GOLANGCI_LINT=/path/to/golangci-lint` to use a binary outside `PATH`.
 
 The reliability checks also cover HTTP body closure, SQL row closure and iteration errors, wrapped error handling, context-aware operations, nested context lifetimes, duration arithmetic, host and port formatting, compiler directives, and bidirectional Unicode controls. `errcheck` checks type assertions; `govet` also checks error comparisons through reflection and impossible nil conditions. `nolint` directives must name the linter and explain the reason; `revive` disable directives must also name the rule and explain the reason. The standard `revive` rules remain enabled.
+
+Run `make test-static-probes` from a Git checkout to repeat the standalone parser and TOML experiments in [testdata/static-analysis-probes](testdata/static-analysis-probes). Each probe uses its own pinned Go module. The malformed language samples exercise parser recovery. This development suite is excluded from the CLI build and release source archive.
 
 Tests use synthetic fixtures, temporary Git repositories and local fake AI servers. No token, paid request, Marina service or database is needed. See [RELEASING.md](RELEASING.md) for publication. MIT license: [LICENSE](LICENSE).

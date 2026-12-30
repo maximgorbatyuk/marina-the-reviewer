@@ -13,11 +13,16 @@ import (
 	"unicode/utf8"
 )
 
-func gitRead(ctx context.Context, repo string, args ...string) ([]byte, error) {
+func gitReadCommand(ctx context.Context, repo string, args ...string) *exec.Cmd {
 	a := []string{"--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-C", repo}
 	a = append(a, args...)
 	c := exec.CommandContext(ctx, "git", a...)
 	c.Env = gitEnvironment()
+	return c
+}
+
+func gitRead(ctx context.Context, repo string, args ...string) ([]byte, error) {
+	c := gitReadCommand(ctx, repo, args...)
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	b, e := c.Output()
@@ -195,19 +200,24 @@ func Prepare(ctx context.Context, o PrepareOptions) (Snapshot, error) {
 			i++
 			newPath = string(parts[i])
 		}
-		f := FileSnapshot{OldPath: oldPath, NewPath: newPath, Operation: string(status[0]), Hunks: []Hunk{}, ChangedLines: []ChangedLine{}}
+		baseMode, headMode := strings.TrimPrefix(fields[0], ":"), fields[1]
+		f := FileSnapshot{
+			OldPath: oldPath, NewPath: newPath, Operation: string(status[0]),
+			BaseIsSymlink: baseMode == "120000", HeadIsSymlink: headMode == "120000",
+			IsSubmodule: baseMode == "160000" || headMode == "160000",
+			Hunks:       []Hunk{}, ChangedLines: []ChangedLine{},
+		}
 		seen[oldPath] = true
 		seen[newPath] = true
 		var reason string
-		f.Base, reason = read(base, oldPath, Base, strings.TrimPrefix(fields[0], ":"))
+		f.Base, reason = read(base, oldPath, Base, baseMode)
 		if reason != "" {
 			f.SkipReason = reason
 		}
-		f.Head, reason = read(head, newPath, Head, fields[1])
+		f.Head, reason = read(head, newPath, Head, headMode)
 		if reason != "" {
 			f.SkipReason = reason
 		}
-		f.IsSubmodule = strings.TrimPrefix(fields[0], ":") == "160000" || fields[1] == "160000"
 		f.IsBinary = strings.Contains(f.SkipReason, "binary")
 		for _, source := range []*SourceSnapshot{f.Base, f.Head} {
 			if source != nil && strings.HasPrefix(source.Content, "version https://git-lfs.github.com/spec/v1\n") {
@@ -308,6 +318,11 @@ func parseDiff(diff string) ([]Hunk, []ChangedLine) {
 	oldLine, newLine := 0, 0
 	active := false
 	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			// A type change can emit separate patches for the removed and added objects.
+			active = false
+			continue
+		}
 		if m := hunkHeader.FindStringSubmatch(line); m != nil {
 			n := func(v string) int {
 				if v == "" {

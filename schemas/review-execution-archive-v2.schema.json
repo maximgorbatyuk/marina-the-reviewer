@@ -184,6 +184,14 @@
       ],
       "type": "object"
     },
+    "reviewStatus": {
+      "enum": [
+        "complete",
+        "partial",
+        "failed",
+        "unknown"
+      ]
+    },
     "runId": {
       "type": "string"
     },
@@ -196,6 +204,56 @@
     "startedAt": {
       "format": "date-time",
       "type": "string"
+    },
+    "staticRef": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "byteLength": {
+              "type": "integer"
+            },
+            "parts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "byteLength": {
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sha256",
+                  "byteLength",
+                  "file"
+                ],
+                "type": "object"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sha256",
+            "byteLength",
+            "parts"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "status": {
       "type": "string"

@@ -2,6 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "aiInvocationSha256": {
+      "type": "string"
+    },
     "baseSha": {
       "type": "string"
     },
@@ -132,6 +135,9 @@
     "kind": {
       "type": "string"
     },
+    "mode": {
+      "type": "string"
+    },
     "passId": {
       "type": "string"
     },
@@ -160,6 +166,9 @@
         "commit"
       ],
       "type": "object"
+    },
+    "repositorySha256": {
+      "type": "string"
     },
     "resourcePolicy": {
       "additionalProperties": false,
@@ -199,6 +208,9 @@
     },
     "startedAt": {
       "format": "date-time",
+      "type": "string"
+    },
+    "staticDigest": {
       "type": "string"
     },
     "status": {

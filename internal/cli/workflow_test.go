@@ -10,11 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/runstore"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/usage"
 )
@@ -36,12 +38,19 @@ func TestGitToReviewAndResume(t *testing.T) {
 	}
 	git("init", "--initial-branch=dev")
 	path := filepath.Join(repo, "main.go")
-	if err := os.WriteFile(path, []byte("package main\nfunc main() {}\n"), 0600); err != nil {
+	const baseBody = `func main() { println("base") }`
+	const headBody = `func main() { println("head") }`
+	if err := os.WriteFile(path, []byte("package main\n"+baseBody+"\n"), 0600); err != nil {
 		t.Error(err)
 	}
 	git("add", ".")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
-	if err := os.WriteFile(path, []byte("package main\nfunc main() { println(1) }\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("package main\nfunc main() { println(\"start\") }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "start")
+	if err := os.WriteFile(path, []byte("package main\n"+headBody+"\n"), 0600); err != nil {
 		t.Error(err)
 	}
 	git("add", ".")
@@ -54,12 +63,24 @@ func TestGitToReviewAndResume(t *testing.T) {
 		}
 		return strings.TrimSpace(string(data))
 	}
-	baseSha, headSha := resolve("HEAD~1"), resolve("HEAD")
+	baseSha, startSha, headSha := resolve("HEAD~2"), resolve("HEAD~1"), resolve("HEAD")
 	bare := filepath.Join(dir, "objects.git")
 	if data, err := exec.CommandContext(t.Context(), "git", "clone", "--bare", "--no-hardlinks", repo, bare).CombinedOutput(); err != nil {
 		t.Fatalf("bare source: %s %v", data, err)
 	}
 	var calls atomic.Int32
+	type requestInput struct {
+		BaseSha string `json:"baseSha"`
+		HeadSha string `json:"headSha"`
+		Batch   struct {
+			Blocks []struct {
+				ID     string           `json:"id"`
+				Before review.CodeSlice `json:"before"`
+				After  review.CodeSlice `json:"after"`
+			} `json:"blocks"`
+		} `json:"batch"`
+	}
+	var submitted atomic.Pointer[requestInput]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var request struct {
@@ -69,17 +90,18 @@ func TestGitToReviewAndResume(t *testing.T) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
+			return
 		}
-		var input struct {
-			Batch struct {
-				Blocks []struct {
-					ID string `json:"id"`
-				} `json:"blocks"`
-			} `json:"batch"`
+		if len(request.Messages) < 2 {
+			t.Error("provider request has no user message")
+			return
 		}
+		var input requestInput
 		if e := json.Unmarshal([]byte(request.Messages[1].Content), &input); e != nil {
 			t.Error(e)
+			return
 		}
+		submitted.Store(&input)
 		ids := []string{}
 		for _, b := range input.Batch.Blocks {
 			ids = append(ids, b.ID)
@@ -128,15 +150,45 @@ func TestGitToReviewAndResume(t *testing.T) {
 	plan := filepath.Join(dir, "plan.json")
 	runDir := filepath.Join(dir, "run")
 	archivePath := filepath.Join(dir, "archive.json")
-	invoke("prepare", "--repo", bare, "--base-sha", baseSha, "--start-sha", baseSha, "--head-sha", headSha, "--output", snapshot)
-	invoke("plan", "--input", snapshot, "--config", conf, "--output", plan)
+	pins := []string{"--repo", bare, "--base-sha", baseSha, "--start-sha", startSha, "--head-sha", headSha}
+	prepared := invoke(append([]string{"prepare", "--output", snapshot}, pins...)...)
+	planned := invoke("plan", "--input", snapshot, "--config", conf, "--output", plan)
+	if prepared["kind"] != "ReviewSnapshot" || prepared["schemaVersion"] != float64(1) || planned["kind"] != "ReviewPlan" || planned["schemaVersion"] != float64(1) {
+		t.Fatal("prepare or plan changed its native JSON envelope")
+	}
+	source, _ := prepared["snapshot"].(map[string]any)
+	document, _ := planned["document"].(map[string]any)
+	for _, fields := range []map[string]any{source, document} {
+		if fields["baseSha"] != baseSha || fields["startSha"] != startSha || fields["headSha"] != headSha {
+			t.Fatal("prepare or plan lost a pinned revision")
+		}
+	}
+	manifest, _ := source["manifestSha256"].(string)
+	if manifest == "" || document["manifestSha256"] != manifest || calls.Load() != 0 {
+		t.Fatal("planning changed snapshot identity or contacted the provider")
+	}
 	result := invoke("run", "--input", plan, "--config", conf, "--run-dir", runDir, "--archive-output", archivePath)
-	if result["status"] != "complete" {
+	if result["status"] != "complete" || result["kind"] != "ReviewResult" || result["schemaVersion"] != float64(1) {
 		t.Fatalf("result: %v", result)
 	}
-	invoke("run", "--input", plan, "--config", conf, "--run-dir", runDir)
-	if calls.Load() != 1 {
-		t.Fatalf("calls %d", calls.Load())
+	checkRequest := func() {
+		t.Helper()
+		input := submitted.Load()
+		if input == nil || input.BaseSha != baseSha || input.HeadSha != headSha || len(input.Batch.Blocks) == 0 {
+			t.Fatal("provider request did not use the pinned snapshot")
+		}
+		for _, block := range input.Batch.Blocks {
+			if block.Before.Path == "main.go" && block.After.Path == "main.go" &&
+				strings.Contains(block.Before.Content, baseBody) && strings.Contains(block.After.Content, headBody) {
+				return
+			}
+		}
+		t.Fatal("provider request did not use the content from the pinned Base and Head")
+	}
+	checkRequest()
+	resumed := invoke("run", "--input", plan, "--config", conf, "--run-dir", runDir)
+	if calls.Load() != 1 || resumed["status"] != "complete" || !reflect.DeepEqual(resumed["result"], result["result"]) {
+		t.Fatalf("resume changed the result or contacted the provider: %d requests", calls.Load())
 	}
 	var usageOut, usageErr bytes.Buffer
 	if code := RunContext(ctx, []string{"usage", "--period", "7d", "--json"}, &bytes.Buffer{}, &usageOut, &usageErr); code != 0 {
@@ -253,6 +305,12 @@ func TestGitToReviewAndResume(t *testing.T) {
 			t.Fatalf("large offline archive changed its output or executed inference: %v", err)
 		}
 	})
+	t.Setenv("MTR_TEST_CLI_KEY", "synthetic-test-key")
+	directResult := invoke(append([]string{"review", "--format", "marina-v3", "--config", conf, "--run-dir", filepath.Join(dir, "direct")}, pins...)...)
+	checkRequest()
+	if calls.Load() != 2 || !reflect.DeepEqual(directResult, result["result"]) {
+		t.Fatalf("direct Marina v3 review changed the result or request count: %d requests", calls.Load())
+	}
 }
 
 func TestRunRejectsProviderOverrides(t *testing.T) {

@@ -67,6 +67,9 @@ func TestExecutionArchiveKeepsRejectedTextAndUsageIdentity(t *testing.T) {
 		t.Fatal("archive did not capture the actual provider request")
 	}
 	encoded, _ := json.Marshal(archive)
+	if bytes.Contains(encoded, []byte(`"static":`)) {
+		t.Fatal("legacy AI archive unexpectedly contains a static result")
+	}
 	if strings.Contains(string(encoded), secret) || strings.Contains(string(encoded), `\u0061rchive-private-token`) || !strings.Contains(string(encoded), "[REDACTED]") {
 		t.Fatal("archive did not retain safe rejected output")
 	}

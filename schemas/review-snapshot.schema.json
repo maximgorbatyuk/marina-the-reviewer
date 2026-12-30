@@ -101,6 +101,9 @@
                   }
                 ]
               },
+              "baseIsSymlink": {
+                "type": "boolean"
+              },
               "changedLines": {
                 "items": {
                   "additionalProperties": false,
@@ -160,6 +163,9 @@
                     "type": "null"
                   }
                 ]
+              },
+              "headIsSymlink": {
+                "type": "boolean"
               },
               "hunks": {
                 "items": {

@@ -107,10 +107,21 @@ func TestReviewWithUI(t *testing.T) {
 	write(filepath.Join(repo, "main.go"), "package main\n"+after+"\n", 0600)
 	head := commit("head")
 	write(filepath.Join(repo, "main.go"), "WORKTREE_ONLY", 0600)
+	staticConfig := filepath.Join(dir, ".marinadoreview", "config.toml")
+	if err := os.Mkdir(filepath.Dir(staticConfig), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const staticPolicy = "max_line_length = 40\n"
+	write(staticConfig, staticPolicy, 0600)
 
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
+		if call == 2 {
+			if err := os.WriteFile(staticConfig, []byte("max_line_length = [\n"), 0600); err != nil {
+				t.Error(err)
+			}
+		}
 		time.Sleep(12 * time.Millisecond)
 		if call == 2 || call == 3 {
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -260,10 +271,14 @@ func TestReviewWithUI(t *testing.T) {
 	}
 
 	output, diagnostic := invoke(10, "--with-ui", "--run-dir", "with-ui", "--fail-on", "error")
-	var result engine.Result
-	if err := json.Unmarshal(output, &result); err != nil || result.Status != "complete" || len(result.Result.Findings) != 1 {
+	var result engine.CombinedResult
+	if err := json.Unmarshal(output, &result); err != nil || result.Kind != "CombinedReviewResult" || result.Status != "complete" || result.AI == nil || len(result.AI.Result.Findings) != 1 {
 		t.Fatalf("invalid JSON review result: %s (%v)", output, err)
 	}
+	if findings := result.Static.Findings; len(findings) != 1 || findings[0].RuleID != "MAX_LINE_LENGTH" || findings[0].Threshold == nil || findings[0].Threshold.Value != 40 {
+		t.Fatalf("fallback changed the static report: %+v", findings)
+	}
+	write(staticConfig, staticPolicy, 0600)
 	first := assertReport(diagnostic, true)
 	data, err := os.ReadFile(first)
 	if err != nil {
@@ -275,11 +290,11 @@ func TestReviewWithUI(t *testing.T) {
 		}
 	}
 	durations := regexp.MustCompile(`<td class="request-duration">([^<]+)</td>`).FindAllSubmatch(data, -1)
-	if len(durations) != 3 || len(durations) != len(result.Attempts) {
-		t.Fatalf("expected one duration for each request, got %d durations for %d requests", len(durations), len(result.Attempts))
+	if len(durations) != 3 || len(durations) != len(result.AI.Attempts) {
+		t.Fatalf("expected one duration for each request, got %d durations for %d requests", len(durations), len(result.AI.Attempts))
 	}
 	var requestTime time.Duration
-	for i, attempt := range result.Attempts {
+	for i, attempt := range result.AI.Attempts {
 		want := time.Duration(attempt.ElapsedMilliseconds) * time.Millisecond
 		if got := string(durations[i][1]); got != want.String() || want < 10*time.Millisecond {
 			t.Errorf("request %d duration = %q, want %s", i+1, got, want)

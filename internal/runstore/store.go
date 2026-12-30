@@ -21,6 +21,9 @@ const MaximumDocumentBytes = 64 << 20
 // MaximumExecutionDocumentBytes permits larger execution archives while retaining a finite document limit.
 const MaximumExecutionDocumentBytes = 128 << 20
 
+// ErrSharedWriterLock indicates that updating a lock could modify another file.
+var ErrSharedWriterLock = errors.New("writer lock must not have hard links")
+
 // Store locks private run state so concurrent commands cannot update the same run.
 type Store struct {
 	dir, planHash string
@@ -81,19 +84,9 @@ func Open(dir, planHash string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dir: dir, planHash: planHash}
-	lock := filepath.Join(dir, "writer.lock")
-	f, err := os.OpenFile(lock, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
+	f, err := openWriterLock(filepath.Join(dir, "writer.lock"))
 	if err != nil {
 		return nil, err
-	}
-	info, err = f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || !owned(info) {
-		_ = f.Close()
-		return nil, errors.New("writer lock must be a private regular file")
-	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		return nil, errors.New("run directory is locked by another writer")
 	}
 	s.lock = f
 	if err = f.Truncate(0); err == nil {
@@ -117,6 +110,34 @@ func Open(dir, planHash string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func openWriterLock(path string) (_ *os.File, err error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || !owned(info) {
+		return nil, errors.New("writer lock must be a private regular file")
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, errors.New("run directory is locked by another writer")
+	}
+	info, err = f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	// Check the open inode under the lease before any in-place change.
+	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Nlink != 1 {
+		return nil, ErrSharedWriterLock
+	}
+	return f, nil
 }
 
 // Close releases the private run lock when its owner finishes.

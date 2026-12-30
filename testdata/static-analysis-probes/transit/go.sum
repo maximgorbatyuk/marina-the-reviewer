@@ -1,0 +1,12 @@
+github.com/xo/transit v0.15.1 h1:7DSnBzWjlXJnJbhA95fljQa6JJ55C+mepEndi9nm77I=
+github.com/xo/transit v0.15.1/go.mod h1:ueke4BlW4h4kIbUEgQbZZSDLxKYSWWIMxXIjprpdT/8=
+github.com/xo/transit/grammars/csharp v0.15.1 h1:MF/HxcksPfASRwJeyrx8gJ4EakNyQhFs6V4n0nBA6rw=
+github.com/xo/transit/grammars/csharp v0.15.1/go.mod h1:Y77DwkrrWjvOqJ5ygnGda55yF/YAtmyxK6wquDx+avU=
+github.com/xo/transit/grammars/java v0.15.1 h1:ijEpm31+ZHoXYlMBkpDQc1oEQFsWkUKfC1NnzoUFeZk=
+github.com/xo/transit/grammars/java v0.15.1/go.mod h1:J9fR9bCEdcmusBnlvtPh0Zri5h7bmA6ILB/4yWI7+i4=
+github.com/xo/transit/grammars/javascript v0.15.1 h1:hmU7f4Of2q6zqeycCu+j5H//WkRpqw+ijh/62ETzjm0=
+github.com/xo/transit/grammars/javascript v0.15.1/go.mod h1:hfmPr4iWUn7/NIPMixodclgjP6BjClt2bbG/rshFktc=
+github.com/xo/transit/grammars/rust v0.15.1 h1:0LenfwD/NEf9QcFyE6hnr6kQ67twOPaHR1sX1oTN0YI=
+github.com/xo/transit/grammars/rust v0.15.1/go.mod h1:8SVFXgnxvza4vikLtzOo/k+PQZvaIneYwky3kiUqpKc=
+github.com/xo/transit/grammars/typescript v0.15.1 h1:mksSIsUFgDLMDzsKJvCbCEg+t0FFwaH+SYmA5FNM7X0=
+github.com/xo/transit/grammars/typescript v0.15.1/go.mod h1:rCgJzD6SkwZ2czVwvy7CRe4sGWSN1PSsGMJq1K50BZU=
