@@ -106,3 +106,32 @@ func staticGoMatchingReview(t *testing.T, before, after map[string]string) (int,
 	}
 	return code, result
 }
+
+func TestMovedFunctionFormattingGate(t *testing.T) {
+	const core = "package sample\n"
+	const moved = "func moved() int {  \n return 1\n}\n"
+	for _, keep := range []bool{false, true} {
+		name, expected, wantCalls := "move", 0, int32(1)
+		if keep {
+			name, expected, wantCalls = "copy", 10, 0
+		}
+		t.Run(name, func(t *testing.T) {
+			cwd := t.TempDir()
+			t.Chdir(cwd)
+			writeStaticTestConfig(t, cwd, "severity.trailing_whitespace = 'warning'\n")
+			cfg, calls := staticLocalProvider(t)
+			old := map[string]string{"old.go": core + "func keepOld() {}\n" + moved, "new.go": core + "func keepNew() {}\n"}
+			next := map[string]string{"old.go": core + "func keepOld() {}\n", "new.go": old["new.go"] + moved}
+			if keep {
+				old["old.go"] = strings.ReplaceAll(old["old.go"], "func moved", "func original")
+				next["old.go"] = old["old.go"]
+			}
+			repo := staticTestRepositoryPair(t, old, next)
+			code, _, diagnostic := invokeStaticWorkflow(t, "review", "--repo", repo, "--base", "HEAD^",
+				"--config", cfg, "--stop-before-ai-on", "warning")
+			if code != expected || calls.Load() != wantCalls {
+				t.Fatalf("exit %d, HTTP %d, diagnostic %q", code, calls.Load(), diagnostic)
+			}
+		})
+	}
+}

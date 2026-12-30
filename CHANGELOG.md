@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Run static analysis before AI in `review --mode all`, or use `--mode static` for an offline review. Set `--stop-before-ai-on` to stop at the chosen severity before provider setup.
+- Check code size, complexity, duplication, formatting, and supported semantic rules for C# (including scripts), Go, Java, Rust, TypeScript, and JavaScript. Override rule settings per repository in `.marinadoreview/config.toml`.
+- Compare findings against pinned Git revisions and reuse unchanged package context. Report which checks lack evidence and preserve static findings when AI execution fails.
+- Show static findings alongside the diff in HTML reports. Store the static stage in review plans and bundles, and expose the overall review status in combined execution archives.
+- Protect input files and private review state from output path collisions. Preserve saved artifacts when a run is interrupted or its state is missing.
+
 ## 0.3.16
 
 - Skip retrying a batch when the model reports all expected blocks and returns one placeholder comment. Keep validated comments, record the rejection in the audit, and mark the review as partial.

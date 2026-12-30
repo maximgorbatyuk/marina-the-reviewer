@@ -140,3 +140,104 @@ func TestSavedStaticProtectsImplicitCheckpointOnBadKey(t *testing.T) {
 		t.Fatalf("implicit checkpoint: exit %d, requests %d, state unchanged %t, read error %v, stderr %q", code, calls.Load(), bytes.Equal(before, after), err, stderr)
 	}
 }
+
+func TestReviewProtectsInputs(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	repo := staticTestRepository(t, map[string]string{"main.go": "package fixture\nfunc f() {}\n"})
+	cfg, calls := staticLocalProvider(t)
+	snapshot := filepath.Join(cwd, "snapshot.json")
+	if code, _, stderr := invokeStaticWorkflow(t, "prepare", "--repo", repo, "--base", "HEAD^", "--output", snapshot); code != 0 {
+		t.Fatalf("prepare exit %d, stderr %q", code, stderr)
+	}
+	badConfig := filepath.Join(cwd, "bad.json")
+	if err := os.WriteFile(badConfig, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		args       []string
+	}{
+		{"snapshot", snapshot, []string{"plan", "--mode", "all", "--input", snapshot, "--config", "missing.json"}},
+		{"provider", cfg, []string{"review", "--repo", repo, "--base", "HEAD^", "--config", cfg}},
+		{"static", cfg, []string{"review", "--repo", repo, "--base", "HEAD^", "--config", cfg, "--mode", "static"}},
+		{"bad provider", badConfig, []string{"review", "--repo", repo, "--base", "HEAD^", "--config", badConfig}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, err := os.ReadFile(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, _, stderr := invokeStaticWorkflow(t, append(tc.args, "--output", tc.path)...)
+			after, err := os.ReadFile(tc.path)
+			if code != 2 || calls.Load() != 0 || err != nil || !bytes.Equal(before, after) {
+				t.Errorf("exit %d, requests %d, input preserved %t, read %v, stderr %q", code, calls.Load(), bytes.Equal(before, after), err, stderr)
+			}
+			if err := os.WriteFile(tc.path, before, 0600); err != nil {
+				t.Fatal(err)
+			}
+			calls.Store(0)
+		})
+	}
+}
+
+func TestAllReviewCommandsProtectLocalPolicy(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	cfg, calls := staticLocalProvider(t)
+	data := "max_file_lines = 100\n"
+	policy := writeStaticTestConfig(t, cwd, data)
+	bundle, dir := staticBundleArguments(t, cwd)
+	repo := bundle[2]
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"prepare", []string{"prepare", "--repo", repo, "--base", "HEAD^"}},
+		{"AI review", []string{"review", "--repo", repo, "--base", "HEAD^", "--mode", "ai", "--config", cfg}},
+		{"bundle review", bundle},
+		{"archive run", []string{"archive", "--run-dir", "missing"}},
+		{"archive bundle", []string{"archive", "--artifacts-dir", dir}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, diagnostic := invokeStaticWorkflow(t, append(tc.args, "--output", policy)...)
+			actual, err := os.ReadFile(policy)
+			if code != 2 || calls.Load() != 0 || err != nil || string(actual) != data {
+				t.Errorf("exit %d, requests %d, policy preserved %t, read %v, stderr %q", code, calls.Load(), string(actual) == data, err, diagnostic)
+			}
+			if err := os.WriteFile(policy, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			calls.Store(0)
+		})
+	}
+}
+
+func TestReviewProtectsRunDirectoryBeforeInference(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	cfg, calls := staticLocalProvider(t)
+	repo := staticTestRepository(t, map[string]string{"main.go": "package fixture\nfunc f() {}\n"})
+	dir := filepath.Join(cwd, "reserved", "run")
+	code, _, diagnostic := invokeStaticWorkflow(t, "review", "--repo", repo, "--base", "HEAD^", "--config", cfg,
+		"--run-dir", dir, "--output", filepath.Dir(dir))
+	_, err := os.Stat(filepath.Dir(dir))
+	if code != 2 || calls.Load() != 0 || !os.IsNotExist(err) {
+		t.Fatalf("exit %d, HTTP %d, directory stat %v, stderr %q", code, calls.Load(), err, diagnostic)
+	}
+}
+
+func TestReviewOutputFailureDoesNotBecomeInputConflict(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	repo := staticTestRepository(t, map[string]string{"main.go": "package fixture\nfunc f() {}\n"})
+	blocker := filepath.Join(cwd, "existing")
+	if err := os.WriteFile(blocker, []byte("kept"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, diagnostic := invokeStaticWorkflow(t, "review", "--mode", "static", "--repo", repo, "--base", "HEAD^",
+		"--output", filepath.Join(blocker, "result.json"))
+	if code != 5 || len(out) != 0 || !strings.Contains(diagnostic, "output could not be written") {
+		t.Errorf("exit %d, stdout %d bytes, diagnostic %q", code, len(out), diagnostic)
+	}
+}

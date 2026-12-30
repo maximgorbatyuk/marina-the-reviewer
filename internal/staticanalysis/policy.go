@@ -85,11 +85,12 @@ type RuleSettings struct {
 
 // Policy records resolved settings so analysis can be reproduced on resume.
 type Policy struct {
-	Rules               map[Language]map[RuleID]RuleSettings `json:"rules"`
-	AllowedMagicNumbers map[Language][]string                `json:"allowedMagicNumbers,omitempty"`
-	IncludeGenerated    bool                                 `json:"includeGenerated,omitempty"`
-	IncludeVendor       bool                                 `json:"includeVendor,omitempty"`
-	ExcludePathPrefixes []string                             `json:"excludePathPrefixes,omitempty"`
+	Rules                    map[Language]map[RuleID]RuleSettings `json:"rules"`
+	MinDuplicateStringLength map[Language]int                     `json:"minDuplicateStringLength,omitempty"`
+	AllowedMagicNumbers      map[Language][]string                `json:"allowedMagicNumbers,omitempty"`
+	IncludeGenerated         bool                                 `json:"includeGenerated,omitempty"`
+	IncludeVendor            bool                                 `json:"includeVendor,omitempty"`
+	ExcludePathPrefixes      []string                             `json:"excludePathPrefixes,omitempty"`
 }
 
 type ruleGroup uint8
@@ -281,7 +282,7 @@ var ruleDefinitions = [...]ruleDefinition{
 	{UnnecessaryElse, semanticRule, "Else branches after a definite function exit with preserved scope.", "", 0, 0, defaultSemanticRule(defaultSemanticStyleSeverity)},
 	{DuplicateCodeBlocks, duplicateRule, "Minimum significant lines in matching code blocks.", LowerBound, 1, maximumRuleThreshold, defaultDuplicateRule(defaultDuplicateCodeBlockLines)},
 	{DuplicateMethods, duplicateRule, "Repeated implementations of nonempty methods or functions.", "", 0, 0, defaultDuplicateRule(0)},
-	{DuplicateStringLiterals, duplicateRule, "Minimum occurrences of the same nonempty string in one language.", LowerBound, 2, maximumRuleThreshold, defaultDuplicateRule(defaultDuplicateStringOccurrences)},
+	{DuplicateStringLiterals, duplicateRule, "Minimum occurrences of the same nonempty string in one language.", LowerBound, 2, maximumRuleThreshold, RuleSettings{Enabled: defaultDuplicateEnabled, Severity: Info, Threshold: defaultDuplicateStringOccurrences}},
 	{id: NamingConvention, group: styleRule, description: "Declaration names that differ from the language convention.", defaultValue: RuleSettings{Severity: Info}},
 	{id: MagicNumber, group: styleRule, description: "Numeric literals in executable expressions outside the allowlist.", defaultValue: RuleSettings{Severity: Info}},
 	{id: CommentedOutCode, group: styleRule, description: "Commented-out statements outside documentation.", defaultValue: RuleSettings{Severity: Info}},
@@ -365,9 +366,13 @@ func defaultRules() map[RuleID]RuleSettings {
 
 func policyFromRules(base map[RuleID]RuleSettings) Policy {
 	languages := SupportedLanguages()
-	policy := Policy{Rules: make(map[Language]map[RuleID]RuleSettings, len(languages))}
+	policy := Policy{
+		Rules:                    make(map[Language]map[RuleID]RuleSettings, len(languages)),
+		MinDuplicateStringLength: make(map[Language]int, len(languages)),
+	}
 	for _, language := range languages {
 		policy.Rules[language] = maps.Clone(base)
+		policy.MinDuplicateStringLength[language] = defaultDuplicateStringLength
 	}
 	return policy
 }
@@ -393,6 +398,11 @@ func (p Policy) Validate() error {
 			if !exists || !validSeverity(current.Severity) || !rule.validThreshold(int64(current.Threshold)) {
 				return errors.New("static policy has invalid rule settings")
 			}
+		}
+	}
+	for language, length := range p.MinDuplicateStringLength {
+		if !IsSupportedLanguage(language) || length < 0 || length > maximumRuleThreshold {
+			return errors.New("static policy has invalid duplicate string lengths")
 		}
 	}
 	return p.validateStyleOptions()

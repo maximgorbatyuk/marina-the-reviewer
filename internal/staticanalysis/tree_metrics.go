@@ -15,6 +15,15 @@ type treeMetricSite struct {
 	branches                       branchEvidence
 	semantic                       semanticEvidence
 	duplicateShape                 string
+	branchRegion                   bool
+}
+
+func newBranchRegion(owner, name, kind, parent string, span branchSpan, branches branchEvidence) treeMetricSite {
+	return treeMetricSite{
+		functionMetrics: functionMetrics{owner: owner, name: name, signature: kind, parent: parent},
+		start:           span.start, end: span.end, bodyStart: span.start, bodyEnd: span.end,
+		branches: branches, branchRegion: true,
+	}
 }
 
 type metricToken struct {
@@ -65,6 +74,13 @@ func finishTreeMetrics(ctx context.Context, source, scope string, sites []treeMe
 		}
 		points = append(points, metricPositionPoint{site.start, &site.position.StartLine, &site.position.StartColumn},
 			metricPositionPoint{site.end, &site.position.EndLine, &site.position.EndColumn})
+		if site.branchRegion {
+			branches.assign(site.branches, &site.functionMetrics, &points)
+			if site.signature != "program" && len(site.branchIssues) != 0 {
+				site.fingerprint = branches.key(branchSpan{site.start, site.end})
+			}
+			continue
+		}
 		if site.bodyReason == "" {
 			if site.start > site.bodyStart || site.bodyStart >= site.bodyEnd || site.bodyEnd > site.end {
 				return sourceMetrics{reason: "invalid_syntax_range"}, ctx.Err()
@@ -119,6 +135,10 @@ func finishTreeMetrics(ctx context.Context, source, scope string, sites []treeMe
 	for _, site := range sites {
 		if err := ctx.Err(); err != nil {
 			return sourceMetrics{}, err
+		}
+		if site.branchRegion {
+			result.branchRegions = append(result.branchRegions, site.functionMetrics)
+			continue
 		}
 		low, _ := slices.BinarySearch(lines, site.position.StartLine)
 		high, _ := slices.BinarySearch(lines, site.position.EndLine+1)

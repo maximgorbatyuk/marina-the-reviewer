@@ -287,6 +287,18 @@ func webDuplicateStringValue(raw string, template, jsx bool) (string, bool) {
 	return string(value), true
 }
 
+func webDuplicateStringLength(value string) int {
+	length := 0
+	for i := 0; i+1 < len(value); i += 2 {
+		length++
+		// A surrogate pair represents one code point. Lone surrogates stay distinct in the key.
+		if i+3 < len(value) && value[i] >= 0xd8 && value[i] <= 0xdb && value[i+2] >= 0xdc && value[i+2] <= 0xdf {
+			i += 2
+		}
+	}
+	return length
+}
+
 func appendWebCodeUnit(value []byte, character rune) []byte {
 	if character > 0xffff {
 		high, low := utf16.EncodeRune(character)

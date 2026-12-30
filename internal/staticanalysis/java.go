@@ -100,13 +100,16 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 	var sites []treeMetricSite
 	var literals []duplicateLiteral
 	literalReason := ""
-	var walk func(transit.Node, javaMetricScope, int) bool
-	walk = func(node transit.Node, scope javaMetricScope, depth int) bool {
+	var walk func(transit.Node, string, javaMetricScope, int) bool
+	walk = func(node transit.Node, parent string, scope javaMetricScope, depth int) bool {
 		if ctx.Err() != nil || depth > maxTreeDepth {
 			return false
 		}
 		kind := node.Kind()
 		scope.style = scope.style.enter(ctx, styles, input, node)
+		if site, ok := javaBranchRegion(ctx, input, node, parent, scope); ok {
+			sites = append(sites, site)
+		}
 		switch kind {
 		case "string_literal":
 			if !scope.templateLiteral && literalReason != "duplicate_literal_limit" {
@@ -176,13 +179,13 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 				childScope.style.inheritedMethods = true
 				childScope.style.skipNumbers = false
 			}
-			if !walk(child, childScope, depth+1) {
+			if !walk(child, kind, childScope, depth+1) {
 				return false
 			}
 		}
 		return true
 	}
-	ok := walk(root, javaMetricScope{}, 0)
+	ok := walk(root, "", javaMetricScope{}, 0)
 	return sites, literals, literalReason, ok
 }
 

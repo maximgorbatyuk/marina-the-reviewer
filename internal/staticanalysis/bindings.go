@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,73 +16,111 @@ type goBindings struct {
 	file      *token.File
 	info      *types.Info
 	read      map[types.Object]bool
-	unknown   map[string]bool
+	unknown   map[types.Object]bool
+	guards    map[*ast.Ident]*ast.TypeSwitchStmt
 	selectors map[string]bool
 	keys      branchBuilder
 	scopeKeys map[*types.Scope]string
 	callable  *types.Scope
 }
 
-func newGoBindings(ctx context.Context, info *types.Info, file *ast.File, physical *token.File, source string, tokens []metricToken) *goBindings {
-	bindings := &goBindings{ctx: ctx, file: physical, info: info, read: map[types.Object]bool{}, unknown: map[string]bool{},
-		selectors: map[string]bool{}, keys: branchBuilder{ctx: ctx, source: source, tokens: tokens}, scopeKeys: map[*types.Scope]string{}}
-	if info == nil {
-		return bindings
+func (unit goMetricFile) newGoBindings(ctx context.Context) *goBindings {
+	b := &goBindings{
+		ctx: ctx, file: unit.physical, info: unit.proof.info,
+		read: map[types.Object]bool{}, unknown: map[types.Object]bool{},
+		selectors: map[string]bool{}, guards: map[*ast.Ident]*ast.TypeSwitchStmt{},
+		keys:      branchBuilder{ctx: ctx, source: unit.source.Content, tokens: unit.tokens},
+		scopeKeys: map[*types.Scope]string{},
 	}
-	writes := map[*ast.Ident]bool{}
-	write := func(expression ast.Expr) {
-		if identifier, ok := ast.Unparen(expression).(*ast.Ident); ok {
-			writes[identifier] = true
-		}
+	if b.info != nil {
+		b.indexUses(unit.file)
 	}
-	ast.Inspect(file, func(node ast.Node) bool {
-		if ctx.Err() != nil {
-			return false
-		}
-		switch node := node.(type) {
-		case *ast.IfStmt:
-			if key := bindings.keys.key(bindings.span(node.Cond)); key != "" {
-				if scope := info.Scopes[node.Body]; scope != nil {
-					bindings.scopeKeys[scope] = key + ":then"
-				}
-				if alternative, ok := node.Else.(*ast.BlockStmt); ok {
-					if scope := info.Scopes[alternative]; scope != nil {
-						bindings.scopeKeys[scope] = key + ":else"
-					}
-				}
-			}
-		case *ast.AssignStmt:
-			if node.Tok == token.ASSIGN || node.Tok == token.DEFINE {
-				for _, target := range node.Lhs {
-					write(target)
-				}
-			}
-		case *ast.RangeStmt:
-			write(node.Key)
-			write(node.Value)
-		case *ast.SelectorExpr:
-			if head, ok := node.X.(*ast.Ident); ok {
-				object := info.Uses[head]
-				if imported, ok := object.(*types.PkgName); object == nil || ok && !imported.Imported().Complete() {
-					bindings.selectors[head.Name] = true
-				}
-			}
-		case *ast.Ident:
-			if info.Uses[node] == nil && info.Defs[node] == nil && node.Name != "_" {
-				bindings.unknown[node.Name] = true
-			}
-		}
-		return true
-	})
-	for identifier, object := range info.Uses {
-		if ctx.Err() != nil {
+	return b
+}
+
+func (b *goBindings) indexUses(file *ast.File) {
+	skip := map[*ast.Ident]bool{}
+	scope := b.info.Scopes[file]
+	for node := range ast.Preorder(file) {
+		if b.ctx.Err() != nil {
 			break
 		}
-		if !writes[identifier] {
-			bindings.read[object] = true
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			if node.Tok == token.ASSIGN || node.Tok == token.DEFINE {
+				skipGoWrites(skip, node.Lhs...)
+			}
+		case *ast.RangeStmt:
+			skipGoWrites(skip, node.Key, node.Value)
+		case *ast.IfStmt:
+			b.indexAlternatives(node)
+		case *ast.TypeSwitchStmt:
+			b.indexTypeSwitch(node)
+		case *ast.SelectorExpr:
+			// A selected member cannot read a namesake in the lexical scope.
+			skip[node.Sel] = true
+			b.indexSelector(node)
+		case *ast.Ident:
+			if !skip[node] {
+				b.indexRead(scope, node)
+			}
 		}
 	}
-	return bindings
+}
+
+func skipGoWrites(skip map[*ast.Ident]bool, targets ...ast.Expr) {
+	for _, target := range targets {
+		if id, ok := ast.Unparen(target).(*ast.Ident); ok {
+			skip[id] = true
+		}
+	}
+}
+
+func (b *goBindings) indexTypeSwitch(node *ast.TypeSwitchStmt) {
+	if guard, ok := node.Assign.(*ast.AssignStmt); ok && len(guard.Lhs) == 1 {
+		if id, ok := guard.Lhs[0].(*ast.Ident); ok {
+			b.guards[id] = node
+		}
+	}
+}
+
+func (b *goBindings) indexRead(scope *types.Scope, id *ast.Ident) {
+	if object := b.info.Uses[id]; object != nil {
+		b.read[object] = true
+		return
+	}
+	if id.Name == "_" || b.info.Defs[id] != nil {
+		return
+	}
+	if variable, ok := goScopedBinding(scope, id).(*types.Var); ok {
+		b.unknown[variable] = true
+	}
+}
+
+func (b *goBindings) indexSelector(node *ast.SelectorExpr) {
+	head, ok := ast.Unparen(node.X).(*ast.Ident)
+	if !ok {
+		return
+	}
+	object := b.info.Uses[head]
+	if imported, ok := object.(*types.PkgName); object == nil || ok && !imported.Imported().Complete() {
+		b.selectors[head.Name] = true
+	}
+}
+
+func (b *goBindings) indexAlternatives(node *ast.IfStmt) {
+	key := b.keys.key(b.span(node.Cond))
+	if key == "" {
+		return
+	}
+	if scope := b.info.Scopes[node.Body]; scope != nil {
+		b.scopeKeys[scope] = key + ":then"
+	}
+	if alternative, ok := node.Else.(*ast.BlockStmt); ok {
+		if scope := b.info.Scopes[alternative]; scope != nil {
+			b.scopeKeys[scope] = key + ":else"
+		}
+	}
 }
 
 func (b *goBindings) span(node ast.Node) branchSpan {
@@ -158,9 +195,14 @@ func (b *goBindings) declared(expression ast.Expr, evidence *semanticEvidence) {
 	if !ok || identifier.Name == "_" {
 		return
 	}
-	binding, known := b.info.Defs[identifier].(*types.Var)
+	if guard := b.guards[identifier]; guard != nil {
+		b.typeSwitchRead(guard, identifier, evidence)
+		return
+	}
+	declared := b.info.Defs[identifier]
+	binding, known := declared.(*types.Var)
 	if !known {
-		if b.info.Uses[identifier] == nil {
+		if declared == nil && b.info.Uses[identifier] == nil {
 			evidence.limitRule(UnusedVariable, "go_local_binding_unavailable")
 		}
 		return
@@ -168,11 +210,36 @@ func (b *goBindings) declared(expression ast.Expr, evidence *semanticEvidence) {
 	if b.read[binding] {
 		return
 	}
-	if b.unknown[identifier.Name] {
+	if b.unknown[binding] {
 		evidence.limitRule(UnusedVariable, "go_local_reference_unproven")
 		return
 	}
-	evidence.record(UnusedVariable, b.span(identifier), b.scopeKey(binding.Parent())+identifier.Name, "The local variable has no reading reference, including in closures")
+	b.recordUnused(identifier, binding.Parent(), evidence)
+}
+
+func (b *goBindings) typeSwitchRead(guard *ast.TypeSwitchStmt, id *ast.Ident, evidence *semanticEvidence) {
+	// Each case has a separate implicit variable, but the guard is a single declaration.
+	reason := ""
+	for _, clause := range guard.Body.List {
+		binding, known := b.info.Implicits[clause].(*types.Var)
+		if !known {
+			reason = "go_local_binding_unavailable"
+		} else if b.read[binding] {
+			return
+		} else if b.unknown[binding] {
+			reason = "go_local_reference_unproven"
+		}
+	}
+	if reason != "" {
+		evidence.limitRule(UnusedVariable, reason)
+		return
+	}
+	b.recordUnused(id, b.info.Scopes[guard], evidence)
+}
+
+func (b *goBindings) recordUnused(id *ast.Ident, scope *types.Scope, evidence *semanticEvidence) {
+	evidence.record(UnusedVariable, b.span(id), b.scopeKey(scope)+id.Name,
+		"The local variable has no reading reference, including in closures")
 }
 
 func (b *goBindings) assignments(node *ast.AssignStmt, evidence *semanticEvidence) {
@@ -254,83 +321,144 @@ func (b *goBindings) comparison(node *ast.BinaryExpr, evidence *semanticEvidence
 
 func goPackageNames(ctx context.Context, file *ast.File) map[string]bool {
 	names := map[string]bool{}
+	eachGoPackageName(ctx, file, func(name string) { names[name] = true })
+	return names
+}
+
+func ambiguousGoPackageNames(ctx context.Context, files []*ast.File) map[string]bool {
+	seen := map[string]bool{}
+	ambiguous := map[string]bool{}
+	for _, file := range files {
+		eachGoPackageName(ctx, file, func(name string) {
+			if seen[name] && name != "_" && name != "init" {
+				ambiguous[name] = true
+			}
+			seen[name] = true
+		})
+	}
+	return ambiguous
+}
+
+func eachGoPackageName(ctx context.Context, file *ast.File, visit func(string)) {
 	for _, statement := range file.Decls {
 		if ctx.Err() != nil {
-			return names
+			return
 		}
 		switch declaration := statement.(type) {
 		case *ast.FuncDecl:
 			if declaration.Recv == nil {
-				names[declaration.Name.Name] = true
+				visit(declaration.Name.Name)
 			}
 		case *ast.GenDecl:
 			for _, spec := range declaration.Specs {
-				switch definition := spec.(type) {
-				case *ast.TypeSpec:
-					names[definition.Name.Name] = true
-				case *ast.ValueSpec:
-					for _, name := range definition.Names {
-						names[name.Name] = true
-					}
-				}
+				visitGoSpecNames(spec, visit)
 			}
 		}
 	}
-	return names
+}
+
+func visitGoSpecNames(spec ast.Spec, visit func(string)) {
+	switch definition := spec.(type) {
+	case *ast.TypeSpec:
+		visit(definition.Name.Name)
+	case *ast.ValueSpec:
+		for _, name := range definition.Names {
+			visit(name.Name)
+		}
+	}
+}
+
+func shadowedNamesByPackage(ctx context.Context, sources []analyzedSource) map[goPackageVariant]shadowedGoNames {
+	shadowed := map[goPackageVariant]shadowedGoNames{}
+	for _, source := range sources {
+		if ctx.Err() != nil {
+			return nil
+		}
+		for _, variant := range goSourceVariant(source).visibleIn() {
+			if shadowed[variant] == nil {
+				shadowed[variant] = shadowedGoNames{}
+			}
+			shadowed[variant].add(source.metrics.goNames)
+		}
+	}
+	return shadowed
 }
 
 func limitShadowedGoNames(ctx context.Context, sources []analyzedSource) {
-	shadowed := map[string]map[string]bool{}
-	for _, source := range sources {
-		if ctx.Err() != nil {
-			return
-		}
-		pkg := path.Dir(source.path) + "#" + source.metrics.packageName
-		for _, name := range []string{"panic", "true", "false", "error"} {
-			if source.metrics.goNames[name] {
-				if shadowed[pkg] == nil {
-					shadowed[pkg] = map[string]bool{}
-				}
-				shadowed[pkg][name] = true
-			}
-		}
-	}
+	shadowed := shadowedNamesByPackage(ctx, sources)
 	for i := range sources {
 		if ctx.Err() != nil {
 			return
 		}
 		source := &sources[i]
-		bindings := shadowed[path.Dir(source.path)+"#"+source.metrics.packageName]
+		bindings := shadowed[goSourceVariant(*source)]
 		if len(bindings) == 0 {
 			continue
 		}
-		limit := func(issues []semanticIssue, reasons map[RuleID]string) ([]semanticIssue, map[RuleID]string) {
-			unknown := func(issue semanticIssue) bool {
-				return bindings[issue.predeclared] || issue.rule == IgnoredError && bindings["error"]
-			}
-			if !slices.ContainsFunc(issues, unknown) {
-				return issues, reasons
-			}
-			reasons = maps.Clone(reasons)
-			if reasons == nil {
-				reasons = map[RuleID]string{}
-			}
-			for _, issue := range issues {
-				if unknown(issue) {
-					if issue.rule == IgnoredError {
-						reasons[issue.rule] = "go_package_error_binding_shadowed"
-					} else {
-						reasons[issue.rule] = "go_package_predeclared_binding_shadowed"
-					}
-				}
-			}
-			return slices.DeleteFunc(slices.Clone(issues), unknown), reasons
-		}
-		source.metrics.semanticIssues, source.metrics.semanticReasons = limit(source.metrics.semanticIssues, source.metrics.semanticReasons)
-		source.metrics.functions = slices.Clone(source.metrics.functions)
-		for j := range source.metrics.functions {
-			function := &source.metrics.functions[j]
-			function.semanticIssues, function.ruleReasons = limit(function.semanticIssues, function.ruleReasons)
+		metrics := &source.metrics
+		metrics.semanticIssues, metrics.semanticReasons = bindings.limit(
+			metrics.semanticIssues, metrics.semanticReasons,
+		)
+		metrics.functions = slices.Clone(metrics.functions)
+		for j := range metrics.functions {
+			function := &metrics.functions[j]
+			function.semanticIssues, function.ruleReasons = bindings.limit(
+				function.semanticIssues, function.ruleReasons,
+			)
 		}
 	}
+}
+
+func limitConditionalGoBuiltins(evidence *semanticEvidence, names map[string]bool) {
+	if len(names) == 0 {
+		return
+	}
+	evidence.facts = slices.DeleteFunc(evidence.facts, func(fact semanticFact) bool {
+		if !names[fact.predeclared] {
+			return false
+		}
+		evidence.limitRule(fact.rule, "go_package_predeclared_binding_shadowed")
+		return true
+	})
+}
+
+type shadowedGoNames map[string]bool
+
+func (names shadowedGoNames) add(packageNames map[string]bool) {
+	for _, name := range []string{"panic", "true", "false", "error"} {
+		if packageNames[name] {
+			names[name] = true
+		}
+	}
+}
+
+func (names shadowedGoNames) unproven(issue semanticIssue) bool {
+	if issue.rule == IgnoredError {
+		// A local declaration named error cannot change the return type in an imported package.
+		return names["error"] && (issue.discard == nil || !issue.discard.packageChecked)
+	}
+	return names[issue.predeclared]
+}
+
+func (names shadowedGoNames) limit(
+	issues []semanticIssue, reasons map[RuleID]string,
+) ([]semanticIssue, map[RuleID]string) {
+	if !slices.ContainsFunc(issues, names.unproven) {
+		return issues, reasons
+	}
+	reasons = maps.Clone(reasons)
+	if reasons == nil {
+		reasons = map[RuleID]string{}
+	}
+	for _, issue := range issues {
+		if !names.unproven(issue) {
+			continue
+		}
+		if issue.rule == IgnoredError {
+			reasons[issue.rule] = "go_package_error_binding_shadowed"
+		} else {
+			reasons[issue.rule] = "go_package_predeclared_binding_shadowed"
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(issues), names.unproven), reasons
 }

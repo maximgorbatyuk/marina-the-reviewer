@@ -23,6 +23,12 @@ import (
 // Baseline pins the source contract revision used by compatibility metadata.
 const Baseline = "acd37b498f1c9367b4044e8f9d5ad55b90617e59"
 
+// ErrUnknownRequestOutcome marks an interrupted request whose response could not be verified.
+var ErrUnknownRequestOutcome = errors.New("a previous request has an unknown outcome")
+
+// ErrMissingRunState marks a run that cannot safely be started again without its state.
+var ErrMissingRunState = errors.New("saved run has no state; a previous request may have been sent")
+
 // ConfigurationError separates invalid execution configuration from provider and contract failures.
 type ConfigurationError struct{ Message string }
 
@@ -473,10 +479,26 @@ func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 	if err = ctx.Err(); err != nil {
 		return Result{}, err
 	}
+	s := state{Works: []work{}, Attempts: []Attempt{}, Outputs: []modelOutput{}, StartedAt: time.Now().UTC()}
+	err = store.Read(&s)
+	newRun := errors.Is(err, os.ErrNotExist)
+	if err != nil && !newRun {
+		return Result{}, err
+	}
+	if newRun {
+		// A saved plan predates the first request, including requests without a durable outcome.
+		for _, name := range []string{"plan.json", "events.jsonl"} {
+			if _, err := os.Lstat(filepath.Join(directory, name)); err == nil {
+				return Result{}, ErrMissingRunState
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return Result{}, errors.New("saved run files could not be checked")
+			}
+		}
+	}
 	if plan.bundle != nil {
 		err = runstore.AtomicBytesContext(ctx, filepath.Join(directory, "plan.json"), planBytes)
 	} else {
-		err = runstore.AtomicJSONContext(ctx, directory+string(os.PathSeparator)+"plan.json", plan)
+		err = runstore.AtomicJSONContext(ctx, filepath.Join(directory, "plan.json"), plan)
 	}
 	if err != nil {
 		return Result{}, err
@@ -484,10 +506,7 @@ func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 	if err = ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	s := state{Works: []work{}, Attempts: []Attempt{}, Outputs: []modelOutput{}, StartedAt: time.Now().UTC()}
-	newRun := false
-	if err = store.Read(&s); errors.Is(err, os.ErrNotExist) {
-		newRun = true
+	if newRun {
 		for _, b := range plan.Prepared.Batches {
 			if err = ctx.Err(); err != nil {
 				return Result{}, err
@@ -500,8 +519,6 @@ func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 		if err = store.Write(s); err != nil {
 			return Result{}, err
 		}
-	} else if err != nil {
-		return Result{}, err
 	}
 	if err = validateSavedResultsContext(ctx, plan, s); err != nil {
 		return Result{}, err
@@ -860,6 +877,9 @@ func runObserved(ctx context.Context, plan Plan, cfg config.Config, directory st
 		}
 	}
 	result = finish(plan, s)
+	if plan.Static != nil && executionStatus(s, result.Status) == "unknown" {
+		return result, ErrUnknownRequestOutcome
+	}
 	if result.Status != "complete" {
 		return result, ErrIncompleteReview
 	}

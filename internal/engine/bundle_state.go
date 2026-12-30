@@ -4,14 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/runstore"
-	"github.com/maximgorbatyuk/marina-the-reviewer/internal/staticanalysis"
 )
 
 // BundleWork keeps resumable work state separate from content stored by reference.
@@ -64,6 +61,7 @@ type BundleArchive struct {
 	StartSha       string               `json:"startSha"`
 	HeadSha        string               `json:"headSha"`
 	Status         string               `json:"status"`
+	ReviewStatus   string               `json:"reviewStatus,omitempty"`
 	StartedAt      time.Time            `json:"startedAt"`
 	ResultRef      runstore.ContentRef  `json:"resultRef"`
 	Works          []BundleWork         `json:"works"`
@@ -88,89 +86,6 @@ type StaticBundleArchive struct {
 	StartedAt     time.Time           `json:"startedAt"`
 	FinishedAt    time.Time           `json:"finishedAt"`
 	StaticRef     runstore.ContentRef `json:"staticRef"`
-}
-
-// FinishStaticContext commits a local-only archive and reuses it on repeated calls.
-func (b *BundleStore) FinishStaticContext(ctx context.Context) (StaticBundleArchive, error) {
-	stage, err := b.staticArchiveStage(ctx)
-	if err != nil {
-		return StaticBundleArchive{}, err
-	}
-	if b.Manifest.FinishedAt != nil || b.Manifest.Entries["archive"].Sha256 != "" {
-		return b.readStaticArchive(ctx, stage)
-	}
-	finished := time.Now().UTC()
-	archive := b.newStaticArchive(stage, finished)
-	ref, err := b.Content.PutJSONContext(ctx, archive)
-	if err != nil {
-		return StaticBundleArchive{}, err
-	}
-	b.Manifest.Entries["archive"] = ref
-	b.Manifest.Status, b.Manifest.FinishedAt = archive.Status, &finished
-	return archive, b.SaveManifestContext(ctx)
-}
-
-// StaticArchiveContext reads a verified local archive without opening provider state.
-func (b *BundleStore) StaticArchiveContext(ctx context.Context) (StaticBundleArchive, error) {
-	stage, err := b.staticArchiveStage(ctx)
-	if err != nil {
-		return StaticBundleArchive{}, err
-	}
-	return b.readStaticArchive(ctx, stage)
-}
-
-func (b *BundleStore) staticArchiveStage(ctx context.Context) (*StaticStage, error) {
-	stage, err := b.StaticStageContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if stage == nil || stage.AIAllowed() || b.Manifest.PlanHash != "" || b.Manifest.PlanFileSha256 != "" || b.Manifest.AIInvocationSHA256 != "" {
-		return nil, errors.New("bundle has no local-only decision")
-	}
-	for _, name := range []string{"plan", "result", "document"} {
-		if _, ok := b.Manifest.Entries[name]; ok {
-			return nil, errors.New("local-only bundle contains provider artifacts")
-		}
-	}
-	for _, name := range []string{"plan.json", "execution"} {
-		if _, err := os.Lstat(filepath.Join(b.Directory, name)); !errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("local-only bundle contains provider state")
-		}
-	}
-	return stage, nil
-}
-
-func (b *BundleStore) newStaticArchive(stage *StaticStage, finished time.Time) StaticBundleArchive {
-	m := b.Manifest
-	status := string(stage.Report.Status)
-	if stage.Decision == AIStopped && stage.Report.Status != staticanalysis.Partial {
-		status = "stopped"
-	}
-	return StaticBundleArchive{
-		SchemaVersion: 2, Kind: "StaticReviewArchive", Producer: Identity(), Compatibility: Contract(),
-		RunID: m.RunID, PassID: m.PassID, BaseSha: m.BaseSha, StartSha: m.StartSha, HeadSha: m.HeadSha,
-		Status: status, Decision: stage.Decision, StartedAt: m.StartedAt, FinishedAt: finished, StaticRef: m.Entries["static"],
-	}
-}
-
-func (b *BundleStore) readStaticArchive(ctx context.Context, stage *StaticStage) (StaticBundleArchive, error) {
-	var archive StaticBundleArchive
-	ref, ok := b.Manifest.Entries["archive"]
-	if !ok || b.Manifest.FinishedAt == nil {
-		return archive, errors.New("local archive has no committed completion")
-	}
-	if err := b.Content.DecodeContext(ctx, ref, &archive); err != nil {
-		return archive, err
-	}
-	expected := b.newStaticArchive(stage, *b.Manifest.FinishedAt)
-	if archive.SchemaVersion != expected.SchemaVersion || archive.Kind != expected.Kind || archive.Compatibility != expected.Compatibility ||
-		archive.RunID != expected.RunID || archive.PassID != expected.PassID || archive.BaseSha != expected.BaseSha ||
-		archive.StartSha != expected.StartSha || archive.HeadSha != expected.HeadSha || archive.Status != expected.Status ||
-		archive.Status != b.Manifest.Status || archive.Decision != expected.Decision || !archive.StartedAt.Equal(expected.StartedAt) ||
-		!archive.FinishedAt.Equal(expected.FinishedAt) || !sameBundleRef(archive.StaticRef, expected.StaticRef) {
-		return archive, errors.New("local archive differs from its committed result")
-	}
-	return archive, ctx.Err()
 }
 
 // RunDetailsContext reads saved review timing and redacted prompts without loading request or response bodies.
@@ -209,25 +124,14 @@ func (b *BundleStore) Encode(value any) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("bundle state type is unsupported")
 	}
-	stored := bundleState{SchemaVersion: 2, DocumentSha256: b.Manifest.Entries["document"].Sha256, Works: []BundleWork{}, Attempts: s.Attempts, Outputs: []bundleOutput{}, StartedAt: s.StartedAt, ArchiveAttempts: []json.RawMessage{}}
-	for _, w := range s.Works {
-		prepared, err := b.PackPrepared(w.Prepared)
-		if err != nil {
-			return nil, err
-		}
-		correction, err := b.Content.PutText(w.Correction)
-		if err != nil {
-			return nil, err
-		}
-		storedWork := BundleWork{w.ID, w.ParentID, w.Role, prepared, nil, w.Failure, w.Superseded, w.InFlight, w.Attempts, w.RepairUsed, correction}
-		if w.Result != nil {
-			ref, err := b.Content.PutJSON(w.Result)
-			if err != nil {
-				return nil, err
-			}
-			storedWork.ResultRef = &ref
-		}
-		stored.Works = append(stored.Works, storedWork)
+	stored := bundleState{
+		SchemaVersion: 2, DocumentSha256: b.Manifest.Entries[EntryDocument].Sha256,
+		Attempts: s.Attempts, Outputs: []bundleOutput{},
+		StartedAt: s.StartedAt, ArchiveAttempts: []json.RawMessage{},
+	}
+	var err error
+	if stored.Works, err = packBundleWorks(b, s.Works); err != nil {
+		return nil, err
 	}
 	for _, output := range s.Outputs {
 		ref, err := b.Content.PutText(output.Output)
@@ -246,6 +150,33 @@ func (b *BundleStore) Encode(value any) ([]byte, error) {
 	return json.Marshal(stored)
 }
 
+func packBundleWorks(b *BundleStore, works []work) ([]BundleWork, error) {
+	packed := []BundleWork{}
+	for _, w := range works {
+		prepared, err := b.PackPrepared(w.Prepared)
+		if err != nil {
+			return nil, err
+		}
+		correction, err := b.Content.PutText(w.Correction)
+		if err != nil {
+			return nil, err
+		}
+		stored := BundleWork{
+			WorkID: w.ID, ParentWorkID: w.ParentID, Role: w.Role, PreparedRef: prepared, CorrectionRef: correction,
+			Failure: w.Failure, Superseded: w.Superseded, InFlight: w.InFlight, Attempts: w.Attempts, RepairUsed: w.RepairUsed,
+		}
+		if w.Result != nil {
+			ref, err := b.Content.PutJSON(w.Result)
+			if err != nil {
+				return nil, err
+			}
+			stored.ResultRef = &ref
+		}
+		packed = append(packed, stored)
+	}
+	return packed, nil
+}
+
 // Decode uses a background context for callers without cancellation support.
 func (b *BundleStore) Decode(raw []byte, value any) error {
 	return b.DecodeContext(context.Background(), raw, value)
@@ -253,7 +184,8 @@ func (b *BundleStore) Decode(raw []byte, value any) error {
 
 // DecodeContext reconstructs execution state from verified bundle references.
 func (b *BundleStore) DecodeContext(ctx context.Context, raw []byte, value any) error {
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return err
 	}
 	target, ok := value.(*state)
@@ -261,38 +193,20 @@ func (b *BundleStore) DecodeContext(ctx context.Context, raw []byte, value any) 
 		return errors.New("bundle state type is unsupported")
 	}
 	var saved bundleState
-	if err := json.Unmarshal(raw, &saved); err != nil {
+	if err = json.Unmarshal(raw, &saved); err != nil {
 		return err
 	}
-	if saved.SchemaVersion != 2 || saved.DocumentSha256 != b.Manifest.Entries["document"].Sha256 {
+	if saved.SchemaVersion != 2 || saved.DocumentSha256 != b.Manifest.Entries[EntryDocument].Sha256 {
 		return errors.New("bundle state belongs to another shared document")
 	}
-	s := state{Works: []work{}, Attempts: saved.Attempts, Outputs: []modelOutput{}, StartedAt: saved.StartedAt, ArchiveAttempts: []ArchiveAttempt{}}
-	for _, w := range saved.Works {
-		prepared, err := b.ReadPreparedContext(ctx, w.PreparedRef)
-		if err != nil {
-			return err
-		}
-		correction, err := b.Content.BytesContext(ctx, w.CorrectionRef)
-		if err != nil {
-			return err
-		}
-		item := work{ID: w.WorkID, Role: w.Role, Prepared: prepared, Attempts: w.Attempts, RepairUsed: w.RepairUsed, Correction: string(correction), InFlight: w.InFlight, Superseded: w.Superseded, Failure: w.Failure, ParentID: w.ParentWorkID}
-		if w.ResultRef != nil {
-			var result review.BatchResult
-			if err = b.Content.DecodeContext(ctx, *w.ResultRef, &result); err != nil {
-				return err
-			}
-			item.Result = &result
-		}
-		s.Works = append(s.Works, item)
+	s := state{
+		Attempts: saved.Attempts, StartedAt: saved.StartedAt, ArchiveAttempts: []ArchiveAttempt{},
 	}
-	for _, output := range saved.Outputs {
-		data, err := b.Content.BytesContext(ctx, output.OutputRef)
-		if err != nil {
-			return err
-		}
-		s.Outputs = append(s.Outputs, modelOutput{output.WorkID, output.Attempt, string(data)})
+	if s.Works, err = unpackBundleWorks(ctx, b, saved.Works); err != nil {
+		return err
+	}
+	if s.Outputs, err = unpackBundleOutputs(ctx, b, saved.Outputs); err != nil {
+		return err
 	}
 	for _, raw := range saved.ArchiveAttempts {
 		attempt, err := b.readAttemptContext(ctx, raw)
@@ -301,11 +215,50 @@ func (b *BundleStore) DecodeContext(ctx context.Context, raw []byte, value any) 
 		}
 		s.ArchiveAttempts = append(s.ArchiveAttempts, attempt)
 	}
-	if err := ctx.Err(); err != nil {
+	if err = ctx.Err(); err != nil {
 		return err
 	}
 	*target = s
 	return nil
+}
+
+func unpackBundleWorks(ctx context.Context, b *BundleStore, stored []BundleWork) ([]work, error) {
+	works := []work{}
+	for _, w := range stored {
+		prepared, err := b.ReadPreparedContext(ctx, w.PreparedRef)
+		if err != nil {
+			return nil, err
+		}
+		correction, err := b.Content.BytesContext(ctx, w.CorrectionRef)
+		if err != nil {
+			return nil, err
+		}
+		item := work{
+			ID: w.WorkID, ParentID: w.ParentWorkID, Role: w.Role, Prepared: prepared, Correction: string(correction),
+			Failure: w.Failure, Superseded: w.Superseded, InFlight: w.InFlight, Attempts: w.Attempts, RepairUsed: w.RepairUsed,
+		}
+		if w.ResultRef != nil {
+			var result review.BatchResult
+			if err = b.Content.DecodeContext(ctx, *w.ResultRef, &result); err != nil {
+				return nil, err
+			}
+			item.Result = &result
+		}
+		works = append(works, item)
+	}
+	return works, nil
+}
+
+func unpackBundleOutputs(ctx context.Context, b *BundleStore, stored []bundleOutput) ([]modelOutput, error) {
+	outputs := []modelOutput{}
+	for _, output := range stored {
+		data, err := b.Content.BytesContext(ctx, output.OutputRef)
+		if err != nil {
+			return nil, err
+		}
+		outputs = append(outputs, modelOutput{output.WorkID, output.Attempt, string(data)})
+	}
+	return outputs, nil
 }
 
 func (b *BundleStore) packAttempt(attempt ArchiveAttempt) (json.RawMessage, error) {
@@ -435,125 +388,140 @@ func (b *BundleStore) readAttemptContext(ctx context.Context, raw json.RawMessag
 
 // ExportArchive exports bundle execution details without requiring another provider call.
 func (b *BundleStore) ExportArchive(plan Plan, directory string) (BundleArchive, error) {
-	var archive BundleArchive
 	store, err := runstore.OpenWithCodec(directory, b.Manifest.PlanHash, b)
 	if err != nil {
-		return archive, err
+		return BundleArchive{}, err
 	}
 	defer store.Close()
 	var saved state
 	if err = store.Read(&saved); err != nil {
-		return archive, err
+		return BundleArchive{}, err
 	}
 	if err = validateSavedResults(plan, saved); err != nil {
-		return archive, err
+		return BundleArchive{}, err
 	}
 	if err = validateArchiveAttempts(saved); err != nil {
-		return archive, err
+		return BundleArchive{}, err
 	}
 	result := finish(plan, saved)
-	if existing, ok := b.Manifest.Entries["result"]; ok {
+	if existing, ok := b.Manifest.Entries[EntryResult]; ok {
 		var original Result
 		if err = b.Content.Decode(existing, &original); err != nil {
-			return archive, err
+			return BundleArchive{}, err
 		}
 		if original.RunID != plan.RunID || original.PassID != plan.PassID || !sameResultContent(original, result) {
-			return archive, errors.New("saved result differs from the journal")
+			return BundleArchive{}, errors.New("saved result differs from the journal")
 		}
 		result = original
-	} else if err = b.SaveResult(result); err != nil {
-		return archive, err
+	} else if err = b.SaveResult(result, plan.Static); err != nil {
+		return BundleArchive{}, err
 	}
 	packed, err := b.Encode(saved)
 	if err != nil {
-		return archive, err
+		return BundleArchive{}, err
 	}
 	var stateRefs bundleState
 	if err = json.Unmarshal(packed, &stateRefs); err != nil {
-		return archive, err
+		return BundleArchive{}, err
 	}
-	status := result.Status
-	for _, w := range saved.Works {
-		if w.InFlight || strings.HasPrefix(w.Failure, "interrupted_request:") {
-			status = "unknown"
-		}
+	status := executionStatus(saved, result.Status)
+	return persistBundleArchive(b, BundleArchive{
+		SchemaVersion: 2, Kind: "ReviewExecutionArchive", Producer: Identity(), Compatibility: Contract(),
+		RunID: plan.RunID, PassID: plan.PassID, PlanHash: b.Manifest.PlanHash, PlanFileSha256: b.Manifest.PlanFileSha256,
+		BaseSha: plan.Document.BaseSha, StartSha: plan.Document.StartSha, HeadSha: plan.Document.HeadSha,
+		Status: status, StartedAt: saved.StartedAt, ResultRef: b.Manifest.Entries[EntryResult],
+		Works: stateRefs.Works, Attempts: stateRefs.ArchiveAttempts, Outputs: stateRefs.Outputs,
+	}, plan.Static)
+}
+
+func persistBundleArchive(b *BundleStore, archive BundleArchive, stage *StaticStage) (BundleArchive, error) {
+	if ref, exists := b.Manifest.Entries[EntryStatic]; exists {
+		archive.StaticRef = &ref
+		archive.ReviewStatus = ReviewStatus(stage, archive.Status, "")
 	}
-	for _, a := range saved.ArchiveAttempts {
-		if a.OutcomeUnknown {
-			status = "unknown"
-		}
-	}
-	var staticRef *runstore.ContentRef
-	if ref, exists := b.Manifest.Entries["static"]; exists {
-		staticRef = &ref
-	}
-	archive = BundleArchive{2, "ReviewExecutionArchive", Identity(), Contract(), plan.RunID, plan.PassID, b.Manifest.PlanHash, b.Manifest.PlanFileSha256, plan.Document.BaseSha, plan.Document.StartSha, plan.Document.HeadSha, status, saved.StartedAt, b.Manifest.Entries["result"], stateRefs.Works, stateRefs.ArchiveAttempts, stateRefs.Outputs, staticRef}
 	ref, err := b.Content.PutJSON(archive)
 	if err != nil {
 		return archive, err
 	}
-	b.Manifest.Entries["archive"] = ref
-	b.Manifest.Status = status
+	b.Manifest.Entries[EntryArchive] = ref
+	b.Manifest.Status = ReviewStatus(stage, archive.Status, "")
 	return archive, b.SaveManifest()
 }
 
 // PublicArchive removes private attempt data from an archive intended for sharing.
 func (b *BundleStore) PublicArchive(plan Plan) (BundleArchive, error) {
 	var archive BundleArchive
-	ref, ok := b.Manifest.Entries["archive"]
+	ref, ok := b.Manifest.Entries[EntryArchive]
 	if !ok {
 		return archive, errors.New("public execution archive is missing")
 	}
 	if err := b.Content.Decode(ref, &archive); err != nil {
 		return archive, err
 	}
-	if archive.SchemaVersion != 2 || archive.Kind != "ReviewExecutionArchive" || archive.Compatibility != Contract() || archive.RunID != plan.RunID || archive.PassID != plan.PassID || archive.PlanHash != b.Manifest.PlanHash || archive.PlanFileSha256 != b.Manifest.PlanFileSha256 || archive.BaseSha != plan.Document.BaseSha || archive.StartSha != plan.Document.StartSha || archive.HeadSha != plan.Document.HeadSha || archive.ResultRef.Sha256 != b.Manifest.Entries["result"].Sha256 {
+	if !publicArchiveMatchesPlan(b, plan, archive) {
 		return archive, errors.New("public archive belongs to another plan or source")
 	}
-	if ref, exists := b.Manifest.Entries["static"]; exists {
+	if ref, exists := b.Manifest.Entries[EntryStatic]; exists {
 		if archive.StaticRef == nil || !sameBundleRef(*archive.StaticRef, ref) {
 			return archive, errors.New("public archive has a different static result")
 		}
 	} else if archive.StaticRef != nil {
 		return archive, errors.New("public archive has an unexpected static result")
 	}
-	var result Result
-	if err := b.Content.Decode(archive.ResultRef, &result); err != nil {
+	if err := validatePublicArchiveResult(b, plan, archive); err != nil {
 		return archive, err
 	}
-	refs := bundleState{2, b.Manifest.Entries["document"].Sha256, archive.Works, result.Attempts, archive.Outputs, archive.StartedAt, archive.Attempts}
+	expected := ""
+	if plan.Static != nil {
+		expected = ReviewStatus(plan.Static, archive.Status, "")
+	}
+	if archive.ReviewStatus != "" && archive.ReviewStatus != expected {
+		return archive, errors.New("public archive review status is invalid")
+	}
+	archive.ReviewStatus = expected
+	return archive, nil
+}
+
+func publicArchiveMatchesPlan(b *BundleStore, plan Plan, archive BundleArchive) bool {
+	compatible := archive.SchemaVersion == 2 && archive.Kind == "ReviewExecutionArchive" &&
+		archive.Compatibility == Contract()
+	samePlan := archive.RunID == plan.RunID && archive.PassID == plan.PassID &&
+		archive.PlanHash == b.Manifest.PlanHash && archive.PlanFileSha256 == b.Manifest.PlanFileSha256
+	sameSource := archive.BaseSha == plan.Document.BaseSha && archive.StartSha == plan.Document.StartSha &&
+		archive.HeadSha == plan.Document.HeadSha
+	return compatible && samePlan && sameSource && archive.ResultRef.Sha256 == b.Manifest.Entries[EntryResult].Sha256
+}
+
+func validatePublicArchiveResult(b *BundleStore, plan Plan, archive BundleArchive) error {
+	var result Result
+	if err := b.Content.Decode(archive.ResultRef, &result); err != nil {
+		return err
+	}
+	refs := bundleState{
+		2, b.Manifest.Entries[EntryDocument].Sha256, archive.Works, result.Attempts,
+		archive.Outputs, archive.StartedAt, archive.Attempts,
+	}
 	raw, err := json.Marshal(refs)
 	if err != nil {
-		return archive, err
+		return err
 	}
 	var saved state
 	if err = b.Decode(raw, &saved); err != nil {
-		return archive, err
+		return err
 	}
 	if err = validateSavedResults(plan, saved); err != nil {
-		return archive, err
+		return err
 	}
 	if err = validateArchiveAttempts(saved); err != nil {
-		return archive, err
+		return err
 	}
 	if !sameResultContent(result, finish(plan, saved)) {
-		return archive, errors.New("public archive result differs from its validated source")
+		return errors.New("public archive result differs from its validated source")
 	}
-	status := result.Status
-	for _, w := range saved.Works {
-		if w.InFlight || strings.HasPrefix(w.Failure, "interrupted_request:") {
-			status = "unknown"
-		}
+	if archive.Status != executionStatus(saved, result.Status) {
+		return errors.New("public archive execution status is invalid")
 	}
-	for _, a := range saved.ArchiveAttempts {
-		if a.OutcomeUnknown {
-			status = "unknown"
-		}
-	}
-	if archive.Status != status {
-		return archive, errors.New("public archive execution status is invalid")
-	}
-	return archive, nil
+	return nil
 }
 
 // CanResume uses a background context for callers without cancellation support.
@@ -584,12 +552,16 @@ func (b *BundleStore) CanResumeContext(ctx context.Context, plan Plan, directory
 	if err = ctx.Err(); err != nil {
 		return false, err
 	}
-	if _, ok := b.Manifest.Entries["result"]; ok {
+	if _, ok := b.Manifest.Entries[EntryResult]; ok {
 		return false, nil
 	}
+	return canResumeSavedState(ctx, saved)
+}
+
+func canResumeSavedState(ctx context.Context, saved state) (bool, error) {
 	pending := false
 	for _, w := range saved.Works {
-		if err = ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		if w.InFlight || strings.HasPrefix(w.Failure, "interrupted_request:") {
@@ -600,7 +572,7 @@ func (b *BundleStore) CanResumeContext(ctx context.Context, plan Plan, directory
 		}
 	}
 	for _, a := range saved.ArchiveAttempts {
-		if err = ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		if a.OutcomeUnknown {

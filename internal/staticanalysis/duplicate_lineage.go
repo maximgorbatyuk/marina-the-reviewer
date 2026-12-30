@@ -4,12 +4,16 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"sort"
+
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
 type duplicateCallable struct {
 	file       *duplicateFile
 	function   *functionMetrics
 	start, end int
+	parent     int
 }
 
 type duplicateCallableMatch struct {
@@ -43,7 +47,7 @@ func (file *duplicateFile) indexDuplicateCallables(ctx context.Context) {
 		}
 		start, end := file.tokenSpan(function.duplicateBody)
 		if start < end {
-			file.callables = append(file.callables, duplicateCallable{file, function, start, end})
+			file.callables = append(file.callables, duplicateCallable{file: file, function: function, start: start, end: end})
 		}
 	}
 	if len(file.callables) == 0 {
@@ -52,71 +56,73 @@ func (file *duplicateFile) indexDuplicateCallables(ctx context.Context) {
 	slices.SortStableFunc(file.callables, func(a, b duplicateCallable) int {
 		return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(b.end, a.end))
 	})
-	file.owners = make([]int, len(file.tokens))
-	var open []int
-	next := 0
-	for i := range file.tokens {
-		if ctx.Err() != nil {
-			return
+	for i := range file.callables {
+		parent := i - 1
+		for parent >= 0 && file.callables[parent].end <= file.callables[i].start {
+			parent = file.callables[parent].parent
 		}
-		for len(open) != 0 && file.callables[open[len(open)-1]].end <= i {
-			open = open[:len(open)-1]
-		}
-		for next < len(file.callables) && file.callables[next].start == i {
-			open = append(open, next)
-			next++
-		}
-		if len(open) != 0 {
-			file.owners[i] = open[len(open)-1] + 1
-		}
+		file.callables[i].parent = parent
 	}
 }
 
 func (o duplicateOccurrence) callable() *duplicateCallable {
-	if o.start >= len(o.file.owners) || o.file.owners[o.start] == 0 {
-		return nil
+	callables := o.file.callables
+	i := sort.Search(len(callables), func(i int) bool { return callables[i].start > o.start }) - 1
+	for i >= 0 && callables[i].end <= o.start {
+		i = callables[i].parent
 	}
-	owner := &o.file.callables[o.file.owners[o.start]-1]
-	if o.end <= owner.end {
-		return owner
+	if i >= 0 && o.end <= callables[i].end {
+		return &callables[i]
 	}
 	return nil
 }
 
-func pairDuplicateCallables(ctx context.Context, before, after []*duplicateFile, changedBase map[string]bool, powers []uint64) *duplicateLineage {
+func pairDuplicateCallables(
+	ctx context.Context, files [2][]*duplicateFile, changedBase map[string]bool, powers []uint64,
+) *duplicateLineage {
+	before, after := files[review.Base], files[review.Head]
 	lineage := &duplicateLineage{
 		matches: map[*duplicateCallable]*duplicateCallableMatch{}, powers: powers,
 		baseFiles: make(map[string]*duplicateFile, len(before)), fileMatches: map[*duplicateFile]duplicateFileMatch{},
 		budget: duplicateBudget{ctx: ctx, left: maxDuplicateComparisons},
 	}
-	baseSources, baseCallables := duplicateCallableSources(before)
-	headSources, headCallables := duplicateCallableSources(after)
 	for _, file := range before {
 		lineage.baseFiles[file.source.path] = file
 	}
 	for path := range changedBase {
-		if lineage.baseFiles[path] == nil {
+		if file := lineage.baseFiles[path]; file == nil || file.literalOnly {
 			lineage.opaqueBase = true
 			break
 		}
 	}
-	for i := range headSources {
-		source := &headSources[i]
+	lineage.indexPairs(ctx, before, after)
+	return lineage
+}
+
+func (lineage *duplicateLineage) indexPairs(ctx context.Context, before, after []*duplicateFile) {
+	baseSources, baseCallables := duplicateCallableSources(before)
+	headSources, headCallables := duplicateCallableSources(after)
+	lineage.indexPredecessors(headSources)
+	pairs, err := pairFunctions(ctx, baseSources, headSources)
+	if err != nil {
+		return
+	}
+	for i, head := range pairs.after {
+		if callable := headCallables[head.function]; callable != nil {
+			lineage.matches[callable] = &duplicateCallableMatch{
+				prior: baseCallables[pairs.matched[i]], uncertain: head.blocked || pairs.uncertain[i],
+			}
+		}
+	}
+}
+
+func (lineage *duplicateLineage) indexPredecessors(head []analyzedSource) {
+	for i := range head {
+		source := &head[i]
 		if !source.report && source.predecessor == "" && lineage.baseFiles[source.path] != nil {
 			source.predecessor = source.path
 		}
 	}
-	pairs, err := pairFunctions(ctx, baseSources, headSources)
-	if err != nil {
-		return lineage
-	}
-	for i, head := range pairs.after {
-		if callable := headCallables[head.function]; callable != nil {
-			prior := baseCallables[pairs.matched[i]]
-			lineage.matches[callable] = &duplicateCallableMatch{prior: prior, uncertain: head.blocked || pairs.uncertain[i]}
-		}
-	}
-	return lineage
 }
 
 func duplicateCallableSources(files []*duplicateFile) ([]analyzedSource, map[*functionMetrics]*duplicateCallable) {
@@ -194,10 +200,10 @@ func (lineage *duplicateLineage) unchangedFile(file *duplicateFile) bool {
 	prior := lineage.baseFiles[file.source.predecessor]
 	match := duplicateFileMatch{}
 	// Comment edits can break the diff's row correspondence without changing any token.
-	if prior != nil && file.key(0, len(file.tokens), lineage.powers) == prior.key(0, len(prior.tokens), lineage.powers) {
-		head := duplicateOccurrence{file: file, end: len(file.tokens)}
-		base := duplicateOccurrence{file: prior, end: len(prior.tokens)}
-		match.unchanged = duplicateEqual(head, base, &lineage.budget)
+	if prior != nil && !file.literalOnly && !prior.literalOnly {
+		head := duplicateOccurrence{file: file, end: file.tokenCount()}
+		base := duplicateOccurrence{file: prior, end: prior.tokenCount()}
+		match.unchanged = lineage.compatibleTokens(head, base) && duplicateEqual(head, base, &lineage.budget)
 		match.limited = lineage.budget.left < 0
 	}
 	lineage.fileMatches[file] = match
@@ -211,8 +217,17 @@ func (lineage *duplicateLineage) unchangedBody(owner *duplicateCallable) bool {
 	}
 	prior := match.prior
 	return owner.function.duplicateShape == prior.function.duplicateShape &&
-		owner.file.key(owner.start, owner.end, lineage.powers) == prior.file.key(prior.start, prior.end, lineage.powers) &&
+		lineage.compatibleTokens(duplicateOccurrence{file: owner.file, start: owner.start, end: owner.end},
+			duplicateOccurrence{file: prior.file, start: prior.start, end: prior.end}) &&
 		lineage.matchPrefix(owner, owner.end-owner.start)
+}
+
+func (lineage *duplicateLineage) compatibleTokens(a, b duplicateOccurrence) bool {
+	if a.end-a.start != b.end-b.start {
+		return false
+	}
+	return a.file.prefix == nil || b.file.prefix == nil ||
+		a.file.key(a.start, a.end, lineage.powers) == b.file.key(b.start, b.end, lineage.powers)
 }
 
 func (lineage *duplicateLineage) matchPrefix(owner *duplicateCallable, end int) bool {
@@ -227,7 +242,9 @@ func (lineage *duplicateLineage) matchPrefix(owner *duplicateCallable, end int) 
 			match.stopped, match.limit = true, true
 			break
 		}
-		if !duplicateTokensEqual(owner.file.tokens[owner.start+match.prefix], prior.file.tokens[prior.start+match.prefix]) {
+		headToken := owner.file.tokenLexeme(owner.start + match.prefix)
+		baseToken := prior.file.tokenLexeme(prior.start + match.prefix)
+		if !duplicateTokensEqual(headToken, baseToken) {
 			match.stopped = true
 			break
 		}
@@ -238,7 +255,7 @@ func (lineage *duplicateLineage) matchPrefix(owner *duplicateCallable, end int) 
 
 func (lineage *duplicateLineage) unverifiable(o duplicateOccurrence) bool {
 	owner := o.callable()
-	if owner == nil && lineage.fileMatches[o.file].limited {
+	if o.file.literalOnly || owner == nil && lineage.fileMatches[o.file].limited {
 		return true
 	}
 	match := lineage.matches[owner]

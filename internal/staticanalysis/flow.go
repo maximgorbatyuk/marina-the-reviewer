@@ -117,33 +117,23 @@ func semanticScope(id RuleID, atFile bool) bool {
 	return id == IgnoredError || (id == UnusedImport) == atFile
 }
 
-func (r *structuralFileResult) compareSemantic(ctx context.Context, policy Policy, language Language, before, after []semanticIssue,
-	oldLimit, limit func(RuleID) string, symbol *functionMetrics) {
-	for _, id := range semanticRuleIDs() {
-		if symbol != nil && !semanticScope(id, false) || !semanticApplicable(language, id) || !policy.Rule(language, id).Enabled {
-			continue
-		}
-		r.limitRule(id, limit(id))
-		r.limitRule(id, oldLimit(id))
-	}
-	previous := map[branchIssueKey]int{}
-	unresolvedDiscards := map[string][]*goDiscard{}
-	for _, issue := range before {
-		if issue.discard != nil && issue.discard.pending {
-			unresolvedDiscards[issue.discard.call] = append(unresolvedDiscards[issue.discard.call], issue.discard)
-			continue
-		}
-		previous[branchIssueKey{issue.rule, issue.key}]++
-	}
-	for _, issue := range after {
+type semanticRevision struct {
+	issues     []semanticIssue
+	limitation func(RuleID) string
+}
+
+func (a languageAnalysis) compareSemantic(
+	ctx context.Context, result *structuralFileResult, base, head semanticRevision, symbol *functionMetrics,
+) {
+	a.limitSemanticComparison(result, base, head, symbol != nil)
+	previous, unresolvedDiscards := indexSemanticOccurrences(base.issues)
+	for _, issue := range head.issues {
 		if ctx.Err() != nil {
 			return
 		}
-		setting := policy.Rule(language, issue.rule)
-		if !setting.Enabled || !semanticApplicable(language, issue.rule) || semanticBaseUncertain(issue.rule, oldLimit(issue.rule)) {
-			continue
-		}
-		if issue.discard != nil && issue.discard.pending {
+		setting := a.policy.Rule(a.language, issue.rule)
+		if !setting.Enabled || !semanticApplicable(a.language, issue.rule) ||
+			semanticBaseUncertain(issue.rule, base.limitation(issue.rule)) || issue.unresolvedDiscard() {
 			continue
 		}
 		key := branchIssueKey{issue.rule, issue.key}
@@ -151,29 +141,81 @@ func (r *structuralFileResult) compareSemantic(ctx context.Context, policy Polic
 			previous[key]--
 			continue
 		}
-		if discard := issue.discard; discard != nil {
-			oldDiscards := unresolvedDiscards[discard.call]
-			if i := slices.IndexFunc(oldDiscards, func(old *goDiscard) bool {
-				return old.width == 0 || slices.ContainsFunc(discard.slots, func(slot int) bool { return slices.Contains(old.slots, slot) })
-			}); i >= 0 {
-				unresolvedDiscards[discard.call] = slices.Delete(oldDiscards, i, i+1)
-				continue
-			}
+		if consumeUnresolvedDiscard(unresolvedDiscards, issue.discard) {
+			continue
 		}
-		if len(r.findings) >= maxAnalyzerFindingsPerFile {
-			r.limitRule(issue.rule, "semantic_finding_limit")
+		if len(result.findings) >= maxAnalyzerFindingsPerFile {
+			result.limitRule(issue.rule, "semantic_finding_limit")
 			continue
 		}
 		finding := Finding{RuleID: issue.rule, Severity: setting.Severity, Range: issue.position, Message: issue.message}
 		if symbol != nil {
 			finding.DeclaringType, finding.Symbol, finding.SymbolRange = symbol.owner, symbol.name, &symbol.position
 		}
-		r.findings = append(r.findings, finding)
+		result.findings = append(result.findings, finding)
 	}
 }
 
+func indexSemanticOccurrences(issues []semanticIssue) (map[branchIssueKey]int, map[string][]*goDiscard) {
+	previous := map[branchIssueKey]int{}
+	unresolvedDiscards := map[string][]*goDiscard{}
+	for _, issue := range issues {
+		if issue.unresolvedDiscard() {
+			call := issue.discard.call
+			unresolvedDiscards[call] = append(unresolvedDiscards[call], issue.discard)
+			continue
+		}
+		previous[branchIssueKey{issue.rule, issue.key}]++
+	}
+	return previous, unresolvedDiscards
+}
+
+func (issue semanticIssue) unresolvedDiscard() bool {
+	return issue.discard != nil && issue.discard.pending
+}
+
+func consumeUnresolvedDiscard(discarded map[string][]*goDiscard, current *goDiscard) bool {
+	if current == nil {
+		return false
+	}
+	oldDiscards := discarded[current.call]
+	index := slices.IndexFunc(oldDiscards, func(old *goDiscard) bool {
+		return old.width == 0 || slices.ContainsFunc(current.slots, func(slot int) bool {
+			return slices.Contains(old.slots, slot)
+		})
+	})
+	if index < 0 {
+		return false
+	}
+	discarded[current.call] = slices.Delete(oldDiscards, index, index+1)
+	return true
+}
+
+func (a languageAnalysis) limitSemanticComparison(
+	result *structuralFileResult, base, head semanticRevision, withinSymbol bool,
+) {
+	for _, id := range semanticRuleIDs() {
+		if withinSymbol && !semanticScope(id, false) ||
+			!semanticApplicable(a.language, id) || !a.policy.Rule(a.language, id).Enabled {
+			continue
+		}
+		headReason, baseReason := head.limitation(id), base.limitation(id)
+		result.limitRule(id, headReason)
+		uncertainGoImport := a.language == Go && id == UnusedImport && baseReason == "go_import_reference_unproven"
+		if uncertainGoImport && headReason == "" && !slices.ContainsFunc(head.issues, isUnusedImport) {
+			// A fully checked Head has no unused import that could match an uncertain Base import.
+			continue
+		}
+		result.limitRule(id, baseReason)
+	}
+}
+
+func isUnusedImport(issue semanticIssue) bool {
+	return issue.rule == UnusedImport
+}
+
 func semanticBaseUncertain(id RuleID, reason string) bool {
-	if id == IgnoredError && reason == "ignored_error_result_unverified" {
+	if id == IgnoredError && (reason == "ignored_error_result_unverified" || reason == externalGoErrorType) {
 		return false
 	}
 	if id == UnusedImport {

@@ -129,3 +129,12 @@ func TestStaticRustBranches(t *testing.T) {
 		}
 	}
 }
+
+func TestRustInitializerBranches(t *testing.T) {
+	const source = `const A: () = { if true {} };
+static B: () = { if false {} };
+fn work() -> () { const { if true {} } }
+`
+	result := pinnedStructuralResult(t, nil, map[string]string{"sample.rs": source}, DefaultPolicy())
+	assertOutsideBranches(t, result, map[RuleID]int{EmptyConditionalBlock: 3})
+}

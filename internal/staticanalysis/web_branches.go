@@ -292,3 +292,32 @@ func webBranchShape(ctx context.Context, budget *int, nodes ...transit.Node) str
 	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
+
+func webClassBranchBody(node transit.Node) (transit.Node, bool) {
+	switch node.Kind() {
+	case "class_static_block":
+		return node.ChildByFieldName("body")
+	case "field_definition", "public_field_definition":
+		return node.ChildByFieldName("value")
+	}
+	return transit.Node{}, false
+}
+
+func webComputedBranchName(node transit.Node) (transit.Node, bool) {
+	switch node.Kind() {
+	case "field_definition":
+		name, ok := node.ChildByFieldName("property")
+		return name, ok && name.Kind() == "computed_property_name"
+	case "public_field_definition", "method_definition":
+		name, ok := node.ChildByFieldName("name")
+		return name, ok && name.Kind() == "computed_property_name"
+	}
+	return transit.Node{}, false
+}
+
+func webBranchRegion(ctx context.Context, input []byte, body transit.Node, owner, name, kind, parent string, budget *int) treeMetricSite {
+	flow := webFlow{branchShapeBudget: budget, region: true}
+	path := webFlowPath{functionBindings: make(map[string]struct{}), branch: webBranchPath{scope: &webBranchScope{}}}
+	measureWebBranch(ctx, input, body, path, &flow)
+	return newBranchRegion(owner, name, kind, parent, webBranchSpan(body), flow.branches)
+}

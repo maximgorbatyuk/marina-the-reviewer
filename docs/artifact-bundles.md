@@ -121,8 +121,14 @@ The resolved entries are:
 | `archive` | Version 2 `ReviewExecutionArchive`, or `StaticReviewArchive` when the decision ends the review locally |
 
 Plans and execution archives from `all` mode include `staticRef` for the same
-local stage. `StaticReviewArchive` includes the decision, source and timing
-metadata, and `staticRef`.
+local stage. A combined execution archive reports the AI execution in
+`status` and the overall review in `reviewStatus`. For example, complete AI
+execution with incomplete static coverage produces `status: "complete"` and
+`reviewStatus: "partial"`. Older archives retain their stored bytes. When a
+verified bundle is read, the CLI can derive its overall status from the stored
+static stage and execution evidence. The manifest and result reference carry
+the overall status. `StaticReviewArchive` includes the local decision, source
+and timing metadata, and `staticRef`.
 
 A plan's prepared batches are references to `ReviewPreparedBatch` version 2. Each
 contains `documentSha256` and `batch`, where the existing prepared batch retains

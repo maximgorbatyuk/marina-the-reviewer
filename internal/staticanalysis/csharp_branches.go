@@ -419,3 +419,33 @@ func (m *csharpMetrics) csharpBranchJumps(node gositter.Node) bool {
 	}
 	return false
 }
+
+func (m *csharpMetrics) recordInitializerBranches(node gositter.Node, scope csharpScope) {
+	if scope.owner == "" || scope.callable != "" {
+		return
+	}
+	kind := node.Kind()
+	var value gositter.Node
+	switch kind {
+	case "property_declaration":
+		value = node.ChildByFieldName("value")
+		if csharpKind(value) == "arrow_expression_clause" {
+			return
+		}
+	case "variable_declarator":
+		for _, child := range node.NamedChildren(nil) {
+			if child.Kind() != "identifier" && child.Kind() != "comment" {
+				value = child
+			}
+		}
+	default:
+		return
+	}
+	if value.IsNull() {
+		return
+	}
+	owner := csharpQualified(scope.namespace, scope.owner)
+	name := m.codeName(node.ChildByFieldName("name"))
+	m.sites = append(m.sites, newBranchRegion(owner, name, kind, "", csharpBranchSpan(value),
+		m.branchMetrics(gositter.Node{}, []gositter.Node{value})))
+}

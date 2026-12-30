@@ -199,3 +199,39 @@ func fixtureGit(t *testing.T, repo string, args ...string) string {
 	}
 	return strings.TrimSpace(string(output))
 }
+
+func pinnedStructuralResult(t *testing.T, before, after map[string]string, policy Policy) Result {
+	t.Helper()
+	repo := t.TempDir()
+	fixtureGit(t, repo, "init", "-q")
+	for path, source := range before {
+		writeFixtureSource(t, filepath.Join(repo, path), source)
+	}
+	fixtureGit(t, repo, "add", "--all")
+	fixtureGit(t, repo, "commit", "--allow-empty", "-qm", "base")
+	base := strings.TrimSpace(fixtureGit(t, repo, "rev-parse", "HEAD"))
+	for path := range before {
+		if _, exists := after[path]; !exists {
+			if err := os.Remove(filepath.Join(repo, path)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for path, source := range after {
+		writeFixtureSource(t, filepath.Join(repo, path), source)
+	}
+	head := commitFixture(t, repo, "head")
+	snapshot, err := review.Prepare(t.Context(), review.PrepareOptions{Repository: repo, Base: base, Head: head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection, err := Select(t.Context(), snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := selection.Analyze(t.Context(), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}

@@ -3,27 +3,28 @@ package staticanalysis
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
 
+type physicalLineFinding struct {
+	rule RuleID
+	pos  Range
+	head int
+}
+
 func TestStaticTextPhysicalLines(t *testing.T) {
-	policy := DefaultPolicy()
-	astral := "🧭"
-	const csharp = Language("csharp")
+	const astral = "🧭"
 	head := strings.Repeat(astral, 120) + "\r\n" +
 		"\t" + strings.Repeat(astral, 119) + " \r\n" +
 		" \t\r\n\r\n\r\n" +
 		"é"
-	got, complete, err := compareText(t.Context(), nil, head, policy, csharp, nil)
-	if err != nil || !complete {
-		t.Fatalf("comparison: complete=%t err=%v", complete, err)
+	got, limits, err := compareText(t.Context(), DefaultPolicy(), CSharp, textComparison{head: head})
+	if err != nil || len(limits) != 0 {
+		t.Fatalf("physical line comparison: limits=%v err=%v", limits, err)
 	}
-	want := []struct {
-		rule RuleID
-		pos  Range
-		head int
-	}{
+	want := []physicalLineFinding{
 		{MaxLineLength, Range{2, 121, 2, 122}, 121},
 		{TrailingWhitespace, Range{2, 121, 2, 122}, -1},
 		{TrailingWhitespace, Range{3, 1, 3, 3}, -1},
@@ -34,20 +35,27 @@ func TestStaticTextPhysicalLines(t *testing.T) {
 		t.Fatalf("expected %d findings: %+v", len(want), got)
 	}
 	for _, expected := range want {
-		checked := false
-		for _, finding := range got {
-			if finding.RuleID == expected.rule && finding.Range == expected.pos {
-				checked = true
-				if finding.Base != nil || finding.Delta != nil {
-					t.Fatalf("new file has no base measurement: %+v", finding)
-				}
-				if expected.head >= 0 && (finding.Head == nil || *finding.Head != expected.head || finding.Threshold == nil || finding.Threshold.Kind != UpperBound) {
-					t.Fatalf("finding %s lacks its upper-bound measurement: %+v", finding.RuleID, finding)
-				}
-			}
-		}
-		if !checked {
-			t.Errorf("missing rule %s at %+v: %+v", expected.rule, expected.pos, got)
+		assertPhysicalLineFinding(t, got, expected)
+	}
+}
+
+func assertPhysicalLineFinding(t *testing.T, findings []Finding, expected physicalLineFinding) {
+	t.Helper()
+	index := slices.IndexFunc(findings, func(finding Finding) bool {
+		return finding.RuleID == expected.rule && finding.Range == expected.pos
+	})
+	if index < 0 {
+		t.Errorf("missing rule %s at %+v: %+v", expected.rule, expected.pos, findings)
+		return
+	}
+	finding := findings[index]
+	if finding.Base != nil || finding.Delta != nil {
+		t.Fatalf("new file has no base measurement: %+v", finding)
+	}
+	if expected.head >= 0 {
+		assertTextMetric(t, finding.Head, expected.head)
+		if finding.Threshold == nil || finding.Threshold.Kind != UpperBound {
+			t.Fatalf("finding %s lacks its upper-bound measurement: %+v", finding.RuleID, finding)
 		}
 	}
 }
@@ -64,9 +72,9 @@ func TestStaticTextFinalNewline(t *testing.T) {
 		{"none", "x", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, complete, err := compareText(t.Context(), nil, tc.head, DefaultPolicy(), Language("go"), nil)
-			if err != nil || !complete {
-				t.Fatalf("comparison: complete=%t err=%v", complete, err)
+			got, limits, err := compareText(t.Context(), DefaultPolicy(), Go, textComparison{head: tc.head})
+			if err != nil || len(limits) != 0 {
+				t.Fatalf("newline comparison: limits=%v err=%v", limits, err)
 			}
 			found := len(got) == 1 && got[0].RuleID == MissingFinalNewline
 			if found != tc.missing || len(got) > 1 {
@@ -79,7 +87,7 @@ func TestStaticTextFinalNewline(t *testing.T) {
 func TestStaticTextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, _, err := compareText(ctx, nil, strings.Repeat("x", 1<<20), DefaultPolicy(), Language("go"), nil)
+	_, _, err := compareText(ctx, DefaultPolicy(), Go, textComparison{head: strings.Repeat("x", 1<<20)})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want canceled", err)
 	}
@@ -94,9 +102,36 @@ func TestStaticTextBudgets(t *testing.T) {
 		{"findings", strings.Repeat("x \n", maxAnalyzerFindingsPerFile+1), maxAnalyzerFindingsPerFile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, complete, err := compareText(t.Context(), nil, tc.head, DefaultPolicy(), Language("rust"), nil)
-			if err != nil || complete || len(got) != tc.findings {
-				t.Fatalf("comparison: %d findings, complete=%t, err=%v", len(got), complete, err)
+			got, limits, err := compareText(t.Context(), DefaultPolicy(), Rust, textComparison{head: tc.head})
+			if err != nil || len(limits) == 0 || len(got) != tc.findings {
+				t.Fatalf("comparison: %d findings, limits=%v, err=%v", len(got), limits, err)
+			}
+		})
+	}
+}
+
+func TestFinalNewlineBeyondLineBudget(t *testing.T) {
+	head := strings.Repeat("\n", maxTextLines+1)
+	old := "no newline"
+	for _, tc := range []struct {
+		name   string
+		base   *string
+		suffix string
+		count  int
+	}{
+		{"terminated", nil, "", 0},
+		{"preexisting", &old, "no change", 0},
+		{"new missing newline", nil, "конец", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, limits, err := compareText(t.Context(), DefaultPolicy(), Go, textComparison{
+				base: tc.base, head: head + tc.suffix,
+			})
+			if err != nil || limits[MissingFinalNewline] != "" || len(got) != tc.count {
+				t.Fatalf("newline: findings=%v limits=%v err=%v", got, limits, err)
+			}
+			if len(got) == 1 && got[0].Range != textLineRange(maxTextLines+2, 6, 6) {
+				t.Fatalf("bad final position: %+v", got)
 			}
 		})
 	}

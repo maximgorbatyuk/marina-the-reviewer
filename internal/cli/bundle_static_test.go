@@ -263,3 +263,90 @@ func TestBundleCancellationAfterStaticKeepsSavedStage(t *testing.T) {
 		t.Fatal("canceled invocation left inconsistent static or AI artifacts", err)
 	}
 }
+
+func TestBundleProtectsInputs(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	cfg, calls := staticLocalProvider(t)
+	args, dir := staticBundleArguments(t, cwd)
+	before, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := invokeStaticWorkflow(t, append(args, "--config", cfg, "--output", cfg)...)
+	after, err := os.ReadFile(cfg)
+	_, dirErr := os.Stat(dir)
+	var diagnostic struct{ Phase string }
+	if err := json.Unmarshal([]byte(stderr), &diagnostic); err != nil || diagnostic.Phase != "arguments" {
+		t.Errorf("invalid bundle argument diagnostic %q: %v", stderr, err)
+	}
+	if code != 2 || calls.Load() != 0 || err != nil || !bytes.Equal(before, after) || !errors.Is(dirErr, os.ErrNotExist) {
+		t.Errorf("exit %d, requests %d, input preserved %t, read %v, bundle %v, stderr %q", code, calls.Load(), bytes.Equal(before, after), err, dirErr, stderr)
+	}
+}
+
+func TestCombinedBundleArchiveStatus(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	cfg, calls := staticLocalProvider(t)
+	args, bundleDir := staticBundleArguments(t, cwd)
+	repo := args[2]
+	if err := os.WriteFile(filepath.Join(repo, "broken.ts"), []byte("function (\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mixedGit(t, repo, "add", "broken.ts")
+	mixedGit(t, repo, "commit", "-qm", "syntax error")
+	args[8] = strings.TrimSpace(mixedGit(t, repo, "rev-parse", "HEAD"))
+	archive := filepath.Join(cwd, "archive.json")
+	args = append(args, "--config", cfg, "--archive-output", archive)
+	manifest := invokeStaticBundle(t, cwd, 3, args...)
+	if manifest.Status != "partial" || calls.Load() == 0 {
+		t.Fatalf("status %s, requests %d", manifest.Status, calls.Load())
+	}
+	output, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCombinedArchiveStatus(t, output)
+	exportDir := filepath.Join(cwd, "public")
+	invokeStaticBundle(t, cwd, 0, "archive", "--artifacts-dir", bundleDir, "--export-dir", exportDir)
+	invokeStaticBundle(t, cwd, 0, "archive", "--artifacts-dir", exportDir, "--output", archive)
+	output, err = os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCombinedArchiveStatus(t, output)
+}
+
+func TestStaticExcludedPolicyIdentity(t *testing.T) {
+	cwd := t.TempDir()
+	args, _ := staticBundleArguments(t, cwd)
+	var previous *engine.ArtifactBundle
+	for i, toml := range []string{
+		"exclude_path_prefixes = ['main.go']\nmax_file_lines = 10\n",
+		"exclude_path_prefixes = ['main.go']\nmax_file_lines = 130\n",
+		"max_file_lines = 130  # same effective limit\nexclude_path_prefixes = ['main.go']\n",
+	} {
+		runCWD := t.TempDir()
+		writeStaticTestConfig(t, runCWD, toml)
+		dir := filepath.Join(t.TempDir(), "bundle")
+		request := append(append([]string{}, args[:10]...), dir, "--mode", "static")
+		manifest := invokeStaticBundle(t, runCWD, 0, request...)
+		bundle, err := engine.OpenBundle(dir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stage, err := bundle.StaticStageContext(t.Context())
+		if err != nil || stage == nil || !stage.Report.PolicyApplied || stage.Report.CheckedFiles != 0 ||
+			stage.Report.Policy == nil || stage.Report.Policy.Hash() != stage.Report.PolicySha256 {
+			t.Fatalf("saved stage %+v: %v", stage, err)
+		}
+		if previous != nil {
+			same := previous.StaticDigest == manifest.StaticDigest && previous.InvocationSha256 == manifest.InvocationSha256
+			if same != (i == 2) {
+				t.Errorf("same identity = %t for effective policy %q", same, toml)
+			}
+		}
+		previous = &manifest
+	}
+}

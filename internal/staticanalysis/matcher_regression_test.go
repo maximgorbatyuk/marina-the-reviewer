@@ -209,3 +209,126 @@ func TestStaticMatcherNewLambdaInExpandedEnclosingDeclaration(t *testing.T) {
 		})
 	}
 }
+
+const (
+	goMatcherPrior = "prior.go"
+	goMatcherMoved = "moved.go"
+)
+
+func TestStaticGoMovedDeclarationsWithEdits(t *testing.T) {
+	const base = `package sample
+func run(a, b, c, d bool) bool {
+    return a && b && c
+}
+func keep() int { return 7 }
+`
+	const head = `package sample
+func run(a, b, c, d bool, e bool) bool {
+    return a && b && c && d
+}
+`
+	for _, tc := range []struct {
+		name, constraint, path string
+		status                 Status
+	}{
+		{"unconstrained", "", goMatcherMoved, Complete},
+		{"filename variant", "", "moved_linux.go", Partial},
+		{"tag variant", "//go:build linux\n\n", goMatcherMoved, Partial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := compareMatcherFixture(t, Go, map[string]string{goMatcherPrior: base}, map[string]string{
+				goMatcherPrior: "package sample\nfunc keep() int { return 7 }\n",
+				tc.path:        tc.constraint + head,
+			})
+			findings := matcherBooleanFindings(report)
+			if report.Status != tc.status {
+				t.Fatalf("status = %s, want %s, coverage = %+v", report.Status, tc.status, report.Coverage)
+			}
+			if tc.status == Partial {
+				if len(findings) != 0 {
+					t.Fatalf("uncertain variant produced findings: %+v", findings)
+				}
+				return
+			}
+			if len(findings) != 1 || findings[0].Path != tc.path || findings[0].Symbol != "run" {
+				t.Fatalf("want growth in moved function, got %+v", findings)
+			}
+			assertTextMetric(t, findings[0].Base, 2)
+			assertTextMetric(t, findings[0].Head, 3)
+		})
+	}
+}
+
+func TestStaticGoEditedClosuresInMatchedDeclarations(t *testing.T) {
+	const base = `package sample
+func run(a, b, c, d bool) {
+    first(func() bool {
+        return a && b && c
+    })
+    next(func() bool {
+        return a || b || c || d
+    })
+}
+func keep() int { return 7 }
+`
+	const head = `package sample
+func run(a, b, c, d bool, e bool) {
+    next(func() bool {
+        return a || b || c
+    })
+    first(func() bool {
+        return a && b && c && d
+    })
+}
+`
+	for _, tc := range []struct {
+		name, path, source string
+	}{
+		{"same file", goMatcherPrior, head + "func keep() int { return 7 }\n"},
+		{"moved", goMatcherMoved, head},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headFiles := map[string]string{goMatcherPrior: "package sample\nfunc keep() int { return 7 }\n"}
+			headFiles[tc.path] = tc.source
+			report := compareMatcherFixture(t, Go, map[string]string{goMatcherPrior: base}, headFiles)
+			findings := matcherBooleanFindings(report)
+			if report.Status != Complete || len(findings) != 1 {
+				t.Fatalf("want growth only in first callback, got status %s and %+v", report.Status, findings)
+			}
+			if findings[0].Path != tc.path || findings[0].Range.StartLine != 6 {
+				t.Fatalf("want growth only in first callback, got status %s and %+v", report.Status, findings)
+			}
+			assertTextMetric(t, findings[0].Base, 2)
+			assertTextMetric(t, findings[0].Head, 3)
+		})
+	}
+}
+
+func TestStaticGoIndistinguishableEditedClosuresRemainPartial(t *testing.T) {
+	const base = `package sample
+func run(a, b, c, d bool) {
+    next(func() bool {
+        return a && b && c
+    })
+    next(func() bool {
+        return a || b || c || d
+    })
+}
+`
+	const head = `package sample
+func run(a, b, c, d bool) {
+    next(func() bool {
+        return a || b || c
+    })
+    next(func() bool {
+        return a && b && c && d
+    })
+}
+`
+	before := map[string]string{goMatcherPrior: base}
+	after := map[string]string{goMatcherPrior: head}
+	report := compareMatcherFixture(t, Go, before, after)
+	if report.Status != Partial || len(matcherBooleanFindings(report)) != 0 {
+		t.Fatalf("competing callbacks should remain partial: %+v", report)
+	}
+}

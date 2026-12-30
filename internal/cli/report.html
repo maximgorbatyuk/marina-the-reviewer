@@ -160,10 +160,22 @@
         <h2 id="static-checks">Static analysis</h2>
         <p>{{.Static.CheckedFiles}} checked {{if eq .Static.CheckedFiles 1}}file{{else}}files{{end}} · {{.Static.FindingCount}} {{if eq .Static.FindingCount 1}}finding{{else}}findings{{end}} · {{.Static.Status}}{{if .Static.Reason}} · {{.Static.Reason}}{{end}}</p>
         {{if .Static.AINote}}<p>{{.Static.AINote}}</p>{{end}}
+        {{with .Static.StringGroups}}
+        <details>
+          <summary>Repeated string literals ({{len .}})</summary>
+          {{range .}}
+          <article class="comment static-comment">
+            <h3><code>DUPLICATE_STRING_LITERALS</code> · {{.Language}} · {{.Severity}}</h3>
+            <p>{{.Occurrences}} occurrences in the available sources</p>
+            <ul>{{range .Locations}}<li><code>{{.Path}}:{{.Range.StartLine}}:{{.Range.StartColumn}}</code></li>{{end}}</ul>
+          </article>
+          {{end}}
+        </details>
+        {{end}}
         {{if .Static.Limitations}}
         <details{{if eq .Static.Status "partial"}} open{{end}}>
           <summary>Static coverage ({{len .Static.Limitations}})</summary>
-          <ul>{{range .Static.Limitations}}<li><code>{{.Path}}</code> · {{.Reason}}</li>{{end}}</ul>
+          <ul>{{range .Static.Limitations}}<li><code>{{.Path}}</code>{{if .Rule}} · <code>{{.Rule}}</code>{{end}}{{if .EvidenceLimited}} · Limited evidence{{end}} · {{.Reason}}</li>{{end}}</ul>
         </details>
         {{end}}
       </section>

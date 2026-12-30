@@ -54,7 +54,23 @@ func shape(t reflect.Type) map[string]any {
 				required = append(required, name)
 			}
 		}
-		return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
+		schema := map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
+		switch t {
+		case reflect.TypeFor[staticanalysis.Result]():
+			schema["dependentRequired"] = map[string][]string{"policy": {"policySha256"}, "policySha256": {"policy"}}
+			schema["if"] = map[string]any{
+				"required": []string{"policyApplied"}, "properties": map[string]any{"policyApplied": map[string]any{"const": true}},
+			}
+			schema["then"] = map[string]any{"required": []string{"policy", "policySha256"}}
+		case reflect.TypeFor[staticanalysis.Policy]():
+			properties["minDuplicateStringLength"] = map[string]any{
+				"type":                 []string{"object", "null"},
+				"additionalProperties": map[string]any{"type": "integer", "minimum": 0, "maximum": 1<<31 - 1},
+			}
+		case reflect.TypeFor[engine.ExecutionArchive](), reflect.TypeFor[engine.BundleArchive]():
+			properties["reviewStatus"] = map[string]any{"enum": []string{"complete", "partial", "failed", "unknown"}}
+		}
+		return schema
 	case reflect.String:
 		return map[string]any{"type": "string"}
 	case reflect.Bool:

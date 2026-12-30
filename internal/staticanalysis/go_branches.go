@@ -7,12 +7,14 @@ import (
 	"go/ast"
 	"go/token"
 	"reflect"
+	"strconv"
 )
 
 type goBranchCollector struct {
 	ctx       context.Context
 	file      *token.File
 	remaining int
+	keys      *branchBuilder
 }
 
 func (c *goBranchCollector) collect(site *goMetricSite) branchEvidence {
@@ -36,30 +38,7 @@ func (c *goBranchCollector) collect(site *goMetricSite) branchEvidence {
 			if stable == nil {
 				stable = c.stableNames(site)
 			}
-			var arms []branchArm
-			for current := node; current != nil; {
-				if c.remaining <= 0 || c.ctx.Err() != nil {
-					break
-				}
-				body := c.block(current.Body)
-				body.condition = c.span(current.Cond)
-				body.stable = current.Init == nil && c.stableCondition(current.Cond, stable)
-				if c.remaining <= 0 || c.ctx.Err() != nil {
-					break
-				}
-				arms = append(arms, body)
-				if alternative, ok := current.Else.(*ast.BlockStmt); ok {
-					body := c.block(alternative)
-					if c.remaining > 0 && c.ctx.Err() == nil {
-						arms = append(arms, body)
-					}
-				}
-				current, _ = current.Else.(*ast.IfStmt)
-				if current != nil {
-					continuations[current] = true
-				}
-			}
-			evidence.ifChain(arms)
+			evidence.ifChain(c.collectIfChain(node, stable, continuations))
 		case *ast.SwitchStmt:
 			var selector branchSpan
 			if node.Tag != nil {
@@ -75,8 +54,12 @@ func (c *goBranchCollector) collect(site *goMetricSite) branchEvidence {
 	return evidence
 }
 
+func (c *goBranchCollector) hasBudget() bool {
+	return c.remaining > 0 && c.ctx.Err() == nil
+}
+
 func (c *goBranchCollector) spend() bool {
-	if c.remaining <= 0 || c.ctx.Err() != nil {
+	if !c.hasBudget() {
 		return false
 	}
 	c.remaining--
@@ -187,7 +170,7 @@ func (c *goBranchCollector) shape(statements []ast.Stmt) string {
 			return true
 		})
 	}
-	if c.remaining <= 0 || c.ctx.Err() != nil {
+	if !c.hasBudget() {
 		return ""
 	}
 	return hex.EncodeToString(digest.Sum(nil))
@@ -327,4 +310,61 @@ func (c *goBranchCollector) stableNames(site *goMetricSite) map[string]token.Pos
 		return true
 	})
 	return names
+}
+
+func (c *goBranchCollector) addConditionBindings(init ast.Stmt, names map[string]string) {
+	assign, shortDeclaration := init.(*ast.AssignStmt)
+	if c.keys == nil || !shortDeclaration || assign.Tok != token.DEFINE {
+		return
+	}
+	if len(assign.Rhs) != 1 && len(assign.Rhs) != len(assign.Lhs) {
+		return
+	}
+	for slot, target := range assign.Lhs {
+		id, named := target.(*ast.Ident)
+		if !named || id.Name == "_" {
+			continue
+		}
+		value := slot
+		if len(assign.Rhs) == 1 {
+			value = 0
+		}
+		key := c.keys.key(c.span(assign.Rhs[value]))
+		if key != "" && len(assign.Rhs) == 1 && len(assign.Lhs) > 1 {
+			key += ":" + strconv.Itoa(slot)
+		}
+		names[id.Name] = key
+	}
+}
+
+func (c *goBranchCollector) collectIfChain(
+	current *ast.IfStmt, stable map[string]token.Pos, continuations map[*ast.IfStmt]bool,
+) []branchArm {
+	var arms []branchArm
+	bindings := map[string]string{}
+	for current != nil && c.hasBudget() {
+		body := c.block(current.Body)
+		body.condition = c.span(current.Cond)
+		// Else-if initializers can shadow names inherited from earlier conditions.
+		c.addConditionBindings(current.Init, bindings)
+		if id, ok := ast.Unparen(current.Cond).(*ast.Ident); ok {
+			body.conditionBinding = bindings[id.Name]
+		}
+		body.stable = current.Init == nil && c.stableCondition(current.Cond, stable)
+		if !c.hasBudget() {
+			break
+		}
+		arms = append(arms, body)
+		if alternative, ok := current.Else.(*ast.BlockStmt); ok {
+			body := c.block(alternative)
+			if c.hasBudget() {
+				arms = append(arms, body)
+			}
+		}
+		current, _ = current.Else.(*ast.IfStmt)
+		if current != nil {
+			continuations[current] = true
+		}
+	}
+	return arms
 }

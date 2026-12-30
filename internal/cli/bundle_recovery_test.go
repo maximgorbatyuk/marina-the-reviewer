@@ -45,7 +45,7 @@ func TestBundleCompletedReplayAfterDeadline(t *testing.T) {
 	incomplete, incompleteDir := staticBundleArguments(t, incompleteCWD)
 	missing := filepath.Join(incompleteCWD, "later.json")
 	incomplete = append(incomplete, "--config", missing)
-	unstarted := invokeStaticBundle(t, incompleteCWD, 5, incomplete...)
+	unstarted := invokeStaticBundle(t, incompleteCWD, 2, incomplete...)
 	if unstarted.FinishedAt != nil || unstarted.Entries["plan"].Sha256 != "" || unstarted.Entries["static"].Sha256 == "" {
 		t.Fatal("test did not stop before planning")
 	}

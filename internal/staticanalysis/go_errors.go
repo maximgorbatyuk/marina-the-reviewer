@@ -6,22 +6,25 @@ import (
 	"go/format"
 	"go/token"
 	"go/types"
-	"maps"
-	"path"
-	"slices"
 	"strconv"
 	"strings"
 )
 
 const (
-	maxGoEvidenceBytes = 512 << 10
-	maxGoEvidenceNodes = 64 << 10
-	maxGoEvidenceDepth = 256
+	maxGoEvidenceBytes    = 512 << 10
+	maxGoEvidenceNodes    = 64 << 10
+	maxGoEvidenceDepth    = 256
+	goSemanticBudgetLimit = "go_semantic_budget_limit"
 )
 
 type goErrorProof struct {
-	info  *types.Info
-	scope *types.Scope
+	goValueFacts
+	scope            *types.Scope
+	packageChecked   bool
+	conditionalNames map[string]bool
+	ambiguousNames   map[string]bool
+	pinnedRevision   *goPinnedRevision
+	moduleRoot       string
 }
 
 type goDiscard struct {
@@ -29,28 +32,26 @@ type goDiscard struct {
 	slots          []int
 	width          int
 	pending        bool
+	packageChecked bool
+	importPaths    []string
+	typeArguments  int
+	arguments      int
+	spread         bool
 }
 
-func newGoErrorProof(ctx context.Context, file *ast.File, fset *token.FileSet) goErrorProof {
+func newGoErrorProof(
+	ctx context.Context, file *ast.File, fset *token.FileSet, packageNames map[string]bool,
+) goErrorProof {
 	physical := fset.File(file.Pos())
 	if physical == nil || physical.Size() > maxGoEvidenceBytes || !goEvidenceWithinBudget(ctx, file) {
 		return goErrorProof{}
 	}
-	info := &types.Info{
-		Types:      map[ast.Expr]types.TypeAndValue{},
-		Defs:       map[*ast.Ident]types.Object{},
-		Uses:       map[*ast.Ident]types.Object{},
-		Implicits:  map[ast.Node]types.Object{},
-		Selections: map[*ast.SelectorExpr]*types.Selection{},
-		Scopes:     map[ast.Node]*types.Scope{},
-	}
-	// A nil importer leaves external declarations opaque without opening dependencies.
-	cfg := types.Config{Error: func(error) {}}
-	_, _ = cfg.Check("review/"+file.Name.Name, fset, []*ast.File{file}, info)
-	if ctx.Err() != nil {
-		return goErrorProof{}
-	}
-	return goErrorProof{info: info}
+	facts, _ := checkGoTypeFacts("review/"+file.Name.Name, fset, []*ast.File{file}, nil)
+	values := newGoValueFacts(facts)
+	values.addFile(ctx, file, packageNames)
+	proof := goProofFromFacts(ctx, values, file)
+	proof.ambiguousNames = ambiguousGoPackageNames(ctx, []*ast.File{file})
+	return proof
 }
 
 func goEvidenceWithinBudget(ctx context.Context, file *ast.File) bool {
@@ -78,7 +79,7 @@ func goEvidenceWithinBudget(ctx context.Context, file *ast.File) bool {
 func (proof goErrorProof) collect(ctx context.Context, site *goMetricSite, physical *token.File) semanticEvidence {
 	var evidence semanticEvidence
 	if proof.info == nil {
-		evidence.limitRule(IgnoredError, "go_semantic_budget_limit")
+		evidence.limitRule(IgnoredError, goSemanticBudgetLimit)
 		return evidence
 	}
 	if _, direct := site.node.(*ast.FuncDecl); direct {
@@ -122,7 +123,7 @@ func (proof goErrorProof) collect(ctx context.Context, site *goMetricSite, physi
 func (proof goErrorProof) collectPackage(ctx context.Context, file *ast.File, physical *token.File) semanticEvidence {
 	var evidence semanticEvidence
 	if proof.info == nil {
-		evidence.limitRule(IgnoredError, "go_semantic_budget_limit")
+		evidence.limitRule(IgnoredError, goSemanticBudgetLimit)
 		return evidence
 	}
 	proof.scope = proof.info.Scopes[file]
@@ -137,7 +138,9 @@ func (proof goErrorProof) collectPackage(ctx context.Context, file *ast.File, ph
 	return evidence
 }
 
-func (proof goErrorProof) discardedDeclaration(evidence *semanticEvidence, physical *token.File, declaration *ast.GenDecl) {
+func (proof goErrorProof) discardedDeclaration(
+	evidence *semanticEvidence, physical *token.File, declaration *ast.GenDecl,
+) {
 	for _, spec := range declaration.Specs {
 		values, ok := spec.(*ast.ValueSpec)
 		if !ok {
@@ -153,7 +156,9 @@ func (proof goErrorProof) discardedDeclaration(evidence *semanticEvidence, physi
 	}
 }
 
-func (proof goErrorProof) discardedAssignment(evidence *semanticEvidence, physical *token.File, values []ast.Expr, blanks []int, width int) {
+func (proof goErrorProof) discardedAssignment(
+	evidence *semanticEvidence, physical *token.File, values []ast.Expr, blanks []int, width int,
+) {
 	if len(blanks) == 0 || len(values) == 0 {
 		return
 	}
@@ -173,16 +178,22 @@ func (proof goErrorProof) discardedAssignment(evidence *semanticEvidence, physic
 	}
 }
 
-func (proof goErrorProof) discardedCall(evidence *semanticEvidence, physical *token.File, call *ast.CallExpr, blanks []int, width int) {
+func (proof goErrorProof) discardedCall(
+	evidence *semanticEvidence, physical *token.File, call *ast.CallExpr, blanks []int, width int,
+) {
 	callee := ast.Unparen(call.Fun)
+	if proof.unstableCallBinding(callee) {
+		evidence.limitRule(IgnoredError, discardUnverified)
+		return
+	}
 	typed := proof.info.Types[callee]
 	if typed.IsType() {
 		return
 	}
-	if typed.Type == nil {
-		name := proof.packageTarget(callee)
-		if _, selector := callee.(*ast.SelectorExpr); width > 0 || selector || name != "" {
-			proof.recordDiscard(evidence, physical, call, goDiscard{function: name, width: width, slots: blanks, pending: true})
+	pending := goDiscard{width: width, slots: blanks, pending: true, packageChecked: proof.packageChecked}
+	if typed.Type == nil || typed.Type == types.Typ[types.Invalid] {
+		if proof.describeUnknownCallee(callee, call, &pending) {
+			proof.recordDiscard(evidence, physical, call, pending)
 		}
 		return
 	}
@@ -193,42 +204,135 @@ func (proof goErrorProof) discardedCall(evidence *semanticEvidence, physical *to
 	if width > 0 && width != sig.Results().Len() {
 		return
 	}
+	proof.recordGoCallResults(evidence, physical, call, sig.Results(), pending)
+}
+
+func (proof goErrorProof) recordGoCallResults(
+	evidence *semanticEvidence, physical *token.File, call *ast.CallExpr, results *types.Tuple, pending goDiscard,
+) {
 	actual := proof.info.TypeOf(call)
-	if actual == nil || actual == types.Typ[types.Invalid] {
-		proof.recordDiscard(evidence, physical, call, goDiscard{width: width, slots: blanks, pending: true})
+	typed := actual != nil && actual != types.Typ[types.Invalid]
+	if !typed {
+		actual = results
+	}
+	generic := proof.explicitGenericResults(call.Fun)
+	discarded, unresolved, shadowed := proof.discardedGoErrors(results, actual, generic, pending)
+	if shadowed {
+		evidence.limitRule(IgnoredError, goErrorBindingShadowed)
+	}
+	switch {
+	case len(discarded) == 0:
+	case typed && !proof.errorWithin(call):
+		proof.recordDiscard(evidence, physical, call, goDiscard{
+			width: pending.width, slots: discarded, packageChecked: pending.packageChecked,
+		})
+	default:
+		unresolved = append(unresolved, discarded...)
+	}
+	if len(unresolved) == 0 {
 		return
 	}
-	var discarded []int
-	uncertain := false
-	blank := 0
-	for i := range sig.Results().Len() {
-		if width > 0 {
-			if blank == len(blanks) {
+	callee := ast.Unparen(call.Fun)
+	proof.describeUnknownCallee(callee, call, &pending)
+	pending.importPaths = proof.discardedResultOrigins(callee, unresolved, pending.importPaths)
+	proof.recordDiscard(evidence, physical, call, pending)
+}
+
+func (proof goErrorProof) unstableCallBinding(callee ast.Expr) bool {
+	if base, _ := goIndexParts(callee); base != nil {
+		callee = ast.Unparen(base)
+	}
+	id, ok := callee.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	object := proof.info.Uses[id]
+	conditional := proof.conditionalNames[id.Name] && (object == nil || object.Pkg() == nil)
+	return conditional || proof.ambiguousBinding(object)
+}
+
+func (proof goErrorProof) ambiguousBinding(object types.Object) bool {
+	if object == nil || object.Pkg() == nil {
+		return false
+	}
+	return object.Parent() == object.Pkg().Scope() && proof.ambiguousNames[object.Name()]
+}
+
+func (proof goErrorProof) describeUnknownCallee(callee ast.Expr, call *ast.CallExpr, pending *goDiscard) bool {
+	pending.function = proof.packageTarget(callee)
+	pending.importPaths = proof.externalValueOrigins(callee)
+	if base, args := goIndexParts(callee); base != nil && proof.typeApplicationBase(callee) != nil {
+		pending.function = proof.packageTarget(ast.Unparen(base))
+		pending.typeArguments = len(args)
+		pending.arguments = len(call.Args)
+		pending.spread = call.Ellipsis.IsValid()
+	}
+	switch callee.(type) {
+	case *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr:
+		return true
+	}
+	return pending.width > 0 || pending.function != "" || len(pending.importPaths) != 0
+}
+
+func (proof goErrorProof) discardedGoErrors(
+	results *types.Tuple, actual types.Type, generic *types.Tuple, pending goDiscard,
+) (discarded, uncertain []int, shadowed bool) {
+	for i := range results.Len() {
+		if pending.width > 0 {
+			if len(pending.slots) == 0 {
 				break
 			}
-			if blanks[blank] != i {
+			if pending.slots[0] != i {
 				continue
 			}
-			blank++
+			pending.slots = pending.slots[1:]
 		}
-		result := sig.Results().At(i).Type()
-		if tuple, ok := actual.(*types.Tuple); ok && i < tuple.Len() {
-			result = tuple.At(i).Type()
-		} else if sig.Results().Len() == 1 {
-			result = actual
+		result := goCallResult(results, actual, i)
+		names := proof.conditionalResultNames(results.At(i), generic, i)
+		if proof.pinnedRevision.shadowedPredeclaredType(result, names) {
+			shadowed = true
+			continue
 		}
-		if types.Identical(result, types.Universe.Lookup("error").Type()) {
+		switch classifyGoErrorResult(result) {
+		case goErrorResultProven:
 			discarded = append(discarded, i)
-		} else if _, typeParam := types.Unalias(result).(*types.TypeParam); result == types.Typ[types.Invalid] || typeParam {
-			uncertain = true
+		case goErrorResultUnknown:
+			uncertain = append(uncertain, i)
 		}
 	}
-	if len(discarded) != 0 {
-		proof.recordDiscard(evidence, physical, call, goDiscard{width: width, slots: discarded})
+	return discarded, uncertain, shadowed
+}
+
+func (proof goErrorProof) conditionalResultNames(result *types.Var, generic *types.Tuple, slot int) map[string]bool {
+	if slot < generic.Len() {
+		if _, parameter := types.Unalias(generic.At(slot).Type()).(*types.TypeParam); parameter {
+			return proof.conditionalNames
+		}
 	}
-	if uncertain {
-		proof.recordDiscard(evidence, physical, call, goDiscard{width: width, slots: blanks, pending: true})
+	return proof.conditionalPackageNames(result.Pkg())
+}
+
+func (facts goTypeFacts) explicitGenericResults(callee ast.Expr) *types.Tuple {
+	base, _ := goIndexParts(callee)
+	if base == nil {
+		return nil
 	}
+	if actual := facts.info.TypeOf(base); actual != nil {
+		if signature, ok := actual.Underlying().(*types.Signature); ok && signature.TypeParams().Len() > 0 {
+			return signature.Results()
+		}
+	}
+	return nil
+}
+
+func goCallResult(results *types.Tuple, actual types.Type, slot int) types.Type {
+	if tuple, ok := actual.(*types.Tuple); ok && slot < tuple.Len() {
+		return tuple.At(slot).Type()
+	}
+	if results.Len() == 1 {
+		return actual
+	}
+	return results.At(slot).Type()
 }
 
 func (proof goErrorProof) packageTarget(callee ast.Expr) string {
@@ -246,15 +350,26 @@ func (proof goErrorProof) packageTarget(callee ast.Expr) string {
 	return identifier.Name
 }
 
-const goDiscardMessage = "This call discards a result of type error"
+var goBuiltinErrorType = types.Universe.Lookup("error").Type()
 
-func (proof goErrorProof) recordDiscard(evidence *semanticEvidence, physical *token.File, call *ast.CallExpr, data goDiscard) {
+const (
+	goDiscardMessage       = "This call discards a result of type error"
+	discardUnverified      = "ignored_error_result_unverified"
+	goErrorBindingShadowed = "go_package_error_binding_shadowed"
+)
+
+func (proof goErrorProof) recordDiscard(
+	evidence *semanticEvidence, physical *token.File, call *ast.CallExpr, data goDiscard,
+) {
 	span := branchSpan{start: physical.Offset(call.Pos()), end: physical.Offset(call.End())}
 	var formatted strings.Builder
 	// The positionless representation preserves literal identity across formatting edits.
 	if span.end-span.start > 4096 || format.Node(&formatted, token.NewFileSet(), call) != nil {
-		evidence.limitRule(IgnoredError, "go_semantic_budget_limit")
+		evidence.limitRule(IgnoredError, goSemanticBudgetLimit)
 		return
+	}
+	if data.pending && len(data.importPaths) > 0 && proof.hasUnresolvedLocalOperand(call) {
+		data.importPaths = nil
 	}
 	data.call = formatted.String()
 	count := len(evidence.facts)
@@ -274,111 +389,22 @@ func (d goDiscard) key() string {
 	return key.String()
 }
 
-func (proof goErrorProof) errorResults(ctx context.Context, file *ast.File) map[string][]bool {
+func (proof goErrorProof) errorResults(ctx context.Context, file *ast.File) map[string]goErrorSignature {
 	if proof.info == nil {
 		return nil
 	}
-	results := map[string][]bool{}
+	results := map[string]goErrorSignature{}
 	for _, node := range file.Decls {
 		if ctx.Err() != nil {
 			return nil
 		}
 		declaration, ok := node.(*ast.FuncDecl)
-		if !ok || declaration.Recv != nil || declaration.Type.TypeParams != nil {
+		if !ok || declaration.Recv != nil {
 			continue
 		}
-		binding, known := proof.info.Defs[declaration.Name].(*types.Func)
-		if !known {
-			continue
-		}
-		signature, ok := binding.Type().(*types.Signature)
-		if !ok {
-			continue
-		}
-		values := make([]bool, signature.Results().Len())
-		complete := true
-		for i := range values {
-			typ := signature.Results().At(i).Type()
-			if typ == nil || typ.Underlying() == types.Typ[types.Invalid] {
-				complete = false
-				break
-			}
-			values[i] = types.Identical(typ, types.Universe.Lookup("error").Type())
-		}
-		if complete {
-			results[declaration.Name.Name] = values
+		if signature, ok := goDeclaredErrorSignature(proof.info.Defs[declaration.Name]); ok {
+			results[declaration.Name.Name] = signature
 		}
 	}
 	return results
-}
-
-func resolveGoPackageDiscards(ctx context.Context, sources []analyzedSource) {
-	type result struct {
-		types  []bool
-		proven bool
-	}
-	packages := map[string]map[string]result{}
-	for _, source := range sources {
-		if ctx.Err() != nil {
-			return
-		}
-		pkg := path.Dir(source.path) + "#" + source.metrics.packageName
-		if packages[pkg] == nil {
-			packages[pkg] = map[string]result{}
-		}
-		for name := range source.metrics.goNames {
-			values, available := source.metrics.goErrorResults[name]
-			_, ambiguous := packages[pkg][name]
-			packages[pkg][name] = result{values, available && !ambiguous && !source.metrics.goConstrained}
-		}
-	}
-	for i := range sources {
-		if ctx.Err() != nil {
-			return
-		}
-		source := &sources[i]
-		pkg := packages[path.Dir(source.path)+"#"+source.metrics.packageName]
-		resolve := func(issues []semanticIssue, reasons map[RuleID]string) ([]semanticIssue, map[RuleID]string) {
-			if !slices.ContainsFunc(issues, func(issue semanticIssue) bool { return issue.discard != nil && issue.discard.pending }) {
-				return issues, reasons
-			}
-			updated := make([]semanticIssue, 0, len(issues))
-			unknown := false
-			for _, issue := range issues {
-				data := issue.discard
-				if data != nil && data.pending {
-					signature, declared := pkg[data.function]
-					if signature.proven && (data.width == 0 || data.width == len(signature.types)) {
-						resolved := goDiscard{call: data.call, width: data.width}
-						for slot, isError := range signature.types {
-							if isError && (data.width == 0 || slices.Contains(data.slots, slot)) {
-								resolved.slots = append(resolved.slots, slot)
-							}
-						}
-						if len(resolved.slots) == 0 {
-							continue
-						}
-						issue.key, issue.discard = resolved.key(), &resolved
-					} else if data.width != 0 || data.function == "" || declared {
-						unknown = true
-					}
-				}
-				updated = append(updated, issue)
-			}
-			if unknown && reasons[IgnoredError] == "" {
-				reasons = maps.Clone(reasons)
-				if reasons == nil {
-					reasons = map[RuleID]string{}
-				}
-				reasons[IgnoredError] = "ignored_error_result_unverified"
-			}
-			return updated, reasons
-		}
-		source.metrics.semanticIssues, source.metrics.semanticReasons = resolve(source.metrics.semanticIssues, source.metrics.semanticReasons)
-		source.metrics.functions = slices.Clone(source.metrics.functions)
-		for j := range source.metrics.functions {
-			function := &source.metrics.functions[j]
-			function.semanticIssues, function.ruleReasons = resolve(function.semanticIssues, function.ruleReasons)
-		}
-	}
 }

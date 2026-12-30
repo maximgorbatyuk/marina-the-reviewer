@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
@@ -58,42 +57,11 @@ func staticWorkingDirectory(a arguments) (string, error) {
 func guardStaticOutput(cwd string, paths ...string) error {
 	config := filepath.Join(cwd, ".marinadoreview", "config.toml")
 	for _, path := range paths {
-		if path != "" && path != "-" && sameStaticOutputPath(path, config) {
+		if err := requireSeparatePath(streamPath(path), config); err != nil {
 			return errors.New("static report output conflicts with .marinadoreview/config.toml")
 		}
 	}
 	return nil
-}
-
-func sameStaticOutputPath(a, b string) bool {
-	// Preserve parent traversal because the writer uses the raw destination.
-	left, leftName := filepath.Split(a)
-	right, rightName := filepath.Split(b)
-	if !strings.EqualFold(leftName, rightName) {
-		return false
-	}
-	if sameStaticDirectory(left, right) {
-		return true
-	}
-	// Reserve the settings name on case-insensitive filesystems even before its directory exists.
-	leftParent, leftName := filepath.Split(strings.TrimRight(left, string(os.PathSeparator)))
-	rightParent, rightName := filepath.Split(strings.TrimRight(right, string(os.PathSeparator)))
-	return strings.EqualFold(leftName, rightName) && sameStaticDirectory(leftParent, rightParent)
-}
-
-func sameStaticDirectory(a, b string) bool {
-	if a == "" {
-		a = "."
-	}
-	if b == "" {
-		b = "."
-	}
-	if a == b {
-		return true
-	}
-	left, leftErr := os.Stat(a)
-	right, rightErr := os.Stat(b)
-	return leftErr == nil && rightErr == nil && left.IsDir() && right.IsDir() && os.SameFile(left, right)
 }
 
 func finishLocalReview(ctx context.Context, snapshot review.Snapshot, stage *engine.StaticStage, startedAt time.Time, a arguments, out, errOut io.Writer) int {
@@ -158,20 +126,11 @@ func writeReviewReport(ctx context.Context, value any, path string, out, errOut 
 }
 
 func combinedReview(stage *engine.StaticStage, ai *engine.Result, reason string) engine.CombinedResult {
-	status := "failed"
-	switch {
-	case reason == "canceled" || reason == "deadline_exceeded":
-		status = reason
-	case reason == engine.AIStopped && stage.Report.Status == staticanalysis.Partial:
-		status = "partial"
-	case reason == engine.AIStopped:
-		status = "stopped"
-	case ai != nil:
-		status = ai.Status
-		if status == "complete" && stage.Report.Status == staticanalysis.Partial {
-			status = "partial"
-		}
+	executionStatus := ""
+	if ai != nil {
+		executionStatus = ai.Status
 	}
+	status := engine.ReviewStatus(stage, executionStatus, reason)
 	return engine.CombinedResult{SchemaVersion: 1, Kind: "CombinedReviewResult", Status: status, Static: stage.Report, AI: ai, AIReason: reason}
 }
 
@@ -187,6 +146,7 @@ func writeCombinedReview(ctx context.Context, stage *engine.StaticStage, ai *eng
 }
 
 func failAfterStatic(ctx context.Context, stage *engine.StaticStage, report *htmlReviewSource, reason string, failure error, exitCode int, a arguments, out, errOut io.Writer) int {
+	_, _ = fmt.Fprintln(errOut, failure)
 	if code := writeCombinedReview(ctx, stage, nil, reason, a, out, errOut); code != 0 {
 		return code
 	}
@@ -198,6 +158,5 @@ func failAfterStatic(ctx context.Context, stage *engine.StaticStage, report *htm
 	if code := contextExit(ctx, errOut); code != 0 {
 		return code
 	}
-	_, _ = fmt.Fprintln(errOut, failure)
 	return exitCode
 }

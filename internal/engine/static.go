@@ -53,6 +53,31 @@ type CombinedResult struct {
 	AIReason      string                `json:"aiReason"`
 }
 
+// ReviewStatus combines the completed static stage with the recorded execution outcome.
+func ReviewStatus(stage *StaticStage, executionStatus, reason string) string {
+	switch reason {
+	case "canceled", "deadline_exceeded":
+		return reason
+	case "request_outcome_unknown":
+		return "unknown"
+	}
+	if stage != nil {
+		if reason == AIStopped {
+			if stage.Report.Status == staticanalysis.Partial {
+				return "partial"
+			}
+			return "stopped"
+		}
+		if executionStatus == "complete" && stage.Report.Status == staticanalysis.Partial {
+			return "partial"
+		}
+	}
+	if executionStatus == "" {
+		return "failed"
+	}
+	return executionStatus
+}
+
 // AIAllowed is false for local-only reviews and reviews stopped by policy.
 func (s StaticStage) AIAllowed() bool {
 	return s.Mode == ModeAll && s.Decision == AIContinue
@@ -236,14 +261,19 @@ func validateStaticReport(ctx context.Context, report staticanalysis.Result) err
 	default:
 		return errors.New("saved static report status is invalid")
 	}
+	hasPolicy := report.Policy != nil
+	if hasPolicy != (report.PolicySha256 != "") || (report.CheckedFiles != 0 || report.PolicyApplied) && !hasPolicy ||
+		hasPolicy && (len(report.Policy.Rules) == 0 || report.Policy.Hash() != report.PolicySha256) {
+		return errors.New("saved static policy does not match its identity")
+	}
 	if report.CheckedFiles == 0 {
-		if report.Policy != nil || report.PolicySha256 != "" || report.Context != nil || len(report.Analyzers) != 0 || len(report.Findings) != 0 {
+		if report.Context != nil || len(report.Analyzers) != 0 || len(report.Findings) != 0 {
 			return errors.New("saved static report has analysis data without checked files")
 		}
+		if hasPolicy && !zeroFilesUsePolicy(report) {
+			return errors.New("saved static policy does not match source coverage")
+		}
 		return ctx.Err()
-	}
-	if report.Policy == nil || len(report.Policy.Rules) == 0 || report.PolicySha256 == "" || report.Policy.Hash() != report.PolicySha256 {
-		return errors.New("saved static policy does not match its identity")
 	}
 	if len(report.Analyzers) == 0 {
 		return errors.New("saved static report has no analyzer identities")
@@ -277,6 +307,24 @@ func validateStaticReport(ctx context.Context, report staticanalysis.Result) err
 		}
 	}
 	return ctx.Err()
+}
+
+func zeroFilesUsePolicy(report staticanalysis.Result) bool {
+	for _, file := range report.Coverage {
+		if file.Language == "" {
+			continue
+		}
+		if file.Status == "limited" && report.Status == staticanalysis.Partial {
+			return true
+		}
+		if file.Status == "skipped" && report.Status == staticanalysis.Skipped && report.Reason == "excluded_sources" {
+			switch file.Reason {
+			case "generated_source", "vendor_source", "configured_source_exclusion":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RunStatic validates the pinned source before reading the caller's local policy.

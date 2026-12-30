@@ -232,3 +232,73 @@ func TestStaticTypeScriptReferencesJavaScriptContext(t *testing.T) {
 		}
 	}
 }
+
+func TestGoReferencedTypesInExpressions(t *testing.T) {
+	const declarations = "package sample\ntype A struct{}\ntype B struct{}\ntype C struct{}\nfunc example[T any]() {}\n"
+	source := func(body string) map[string]string {
+		return map[string]string{"sample.go": declarations + "func (*A) run() { " + body + " }\n"}
+	}
+	policy := DefaultPolicy()
+	for id, setting := range policy.Rules[Go] {
+		setting.Enabled = id == MaxReferencedTypes
+		if setting.Enabled {
+			setting.Threshold = 1
+		}
+		policy.Rules[Go][id] = setting
+	}
+	for _, tc := range []struct {
+		name, head string
+		want       int
+	}{
+		{"new", "_ = new(B); _ = new(C)", 2},
+		{"make", "_ = make([]B, 1); _ = make([]C, 2)", 2},
+		{"composite", "_ = B{}; _ = C{}", 2},
+		{"declarations", "var b B; var c C; _, _ = b, c", 2},
+		{"generic instances", "example[B](); example[C]()", 2},
+		{"deduplication", "_ = new(B); _ = B{}", 0},
+		{"self references", "_ = new(A); _ = new(B)", 0},
+		{"shadowed builtins", "new, make := func(int) int { return 0 }, func(int) int { return 0 }; B, C := 1, 2; _, _ = new(B), make(C)", 0},
+		{"new with values", "B, C := 1, 2; _, _ = new(B), new(C)", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := pinnedStructuralResult(t, source("_ = B{}"), source(tc.head), policy)
+			if tc.want == 0 {
+				if len(result.Findings) != 0 {
+					t.Fatalf("unexpected findings %+v", result.Findings)
+				}
+				return
+			}
+			if result.Status != Complete || len(result.Findings) != 1 {
+				t.Fatalf("status %s, findings %+v", result.Status, result.Findings)
+			}
+			f := result.Findings[0]
+			if f.RuleID != MaxReferencedTypes || f.DeclaringType != "A" || f.Head == nil || *f.Head != tc.want ||
+				f.Base == nil || *f.Base != 1 || f.Delta == nil || *f.Delta != 1 || f.Threshold == nil || f.Threshold.Value != 1 {
+				t.Errorf("incorrect measurement: %+v", f)
+			}
+		})
+	}
+}
+
+func TestGoReferencedTypesInAllocationAcrossFiles(t *testing.T) {
+	policy := DefaultPolicy()
+	for id, setting := range policy.Rules[Go] {
+		setting.Enabled = id == MaxReferencedTypes
+		if setting.Enabled {
+			setting.Threshold = 1
+		}
+		policy.Rules[Go][id] = setting
+	}
+	const types = "package sample\ntype B struct{}\ntype C struct{}\n"
+	const header = "package sample\ntype A struct{}\n"
+	result := pinnedStructuralResult(t,
+		map[string]string{"main.go": header + "func (A) run() { _ = new(B) }\n", "types.go": types},
+		map[string]string{"main.go": header + "func (A) run() { _ = new(B); _ = new(C) }\n", "types.go": types}, policy)
+	if result.Status != Complete || len(result.Findings) != 1 {
+		t.Fatalf("status %s, findings %+v", result.Status, result.Findings)
+	}
+	f := result.Findings[0]
+	if f.Base == nil || *f.Base != 1 || f.Head == nil || *f.Head != 2 {
+		t.Fatalf("wrong allocation type delta: %+v", f)
+	}
+}

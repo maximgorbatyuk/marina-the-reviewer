@@ -12,6 +12,7 @@ type sourceMetrics struct {
 	packageName            string
 	codeLines              int
 	functions              []functionMetrics
+	branchRegions          []functionMetrics
 	complete               bool
 	reason                 string
 	types                  []typePart
@@ -19,7 +20,7 @@ type sourceMetrics struct {
 	semanticIssues         []semanticIssue
 	semanticReasons        map[RuleID]string
 	goNames                map[string]bool
-	goErrorResults         map[string][]bool
+	goErrorResults         map[string]goErrorSignature
 	goConstrained          bool
 	duplicateTokens        []metricToken
 	duplicateTokenLimited  bool
@@ -30,7 +31,14 @@ type sourceMetrics struct {
 	style                  styleEvidence
 }
 
+type goFunctionEvidence struct {
+	goAssignment      string
+	goBooleanParams   []goBooleanParameter
+	goBooleanExternal int
+}
+
 type functionMetrics struct {
+	goFunctionEvidence
 	owner, name, signature, fingerprint, parent string
 	closure                                     bool
 	position                                    Range
@@ -39,9 +47,8 @@ type functionMetrics struct {
 	ruleReasons                                 map[RuleID]string
 	branchIssues                                []branchIssue
 	limitedSwitches                             map[string]bool
-	booleanUnknown                              int
+	booleanUnknown, booleanDynamic              int
 	booleanReferences                           []booleanParameterReference
-	goBooleanParams                             []goBooleanParameter
 	semanticIssues                              []semanticIssue
 	duplicateBody                               branchSpan
 	duplicateShape                              string
@@ -65,6 +72,7 @@ type structuralFileResult struct {
 	fileReason   string
 	symbolReason string
 	ruleReasons  map[RuleID]string
+	textMoves    []textMove
 }
 
 func (result *structuralFileResult) limitRule(id RuleID, reason string) {
@@ -74,35 +82,130 @@ func (result *structuralFileResult) limitRule(id RuleID, reason string) {
 	if result.ruleReasons == nil {
 		result.ruleReasons = map[RuleID]string{}
 	}
-	if result.ruleReasons[id] == "" {
-		result.ruleReasons[id] = reason
-	}
+	result.ruleReasons[id] = preferredLimitation(result.ruleReasons[id], reason)
 }
 
-func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language Language, parse func(context.Context, *review.SourceSnapshot, string) (sourceMetrics, error)) (map[string]structuralFileResult, error) {
-	results := map[string]structuralFileResult{}
-	ids := structuralRuleIDs()
-	symbolsEnabled := slices.ContainsFunc(ids, func(id RuleID) bool { return id != MaxFileLines && policy.Rule(language, id).Enabled })
-	symbolsEnabled = symbolsEnabled || branchesEnabled(policy, language) || semanticEnabled(policy, language, false)
-	measureTypes := typesEnabled(policy, language)
-	measureDuplicates := duplicatesEnabled(policy, language)
-	measureStyle := styleEnabled(policy, language)
-	if !policy.Rule(language, MaxFileLines).Enabled && !symbolsEnabled && !measureTypes && !measureDuplicates && !measureStyle && !semanticEnabled(policy, language, true) {
-		return results, nil
+type languageAnalysis struct {
+	language      Language
+	policy        Policy
+	parse         sourceMetricsParser
+	before, after []analyzedSource
+	base          map[string]sourceMetrics
+	headPaths     map[string]bool
+	results       map[string]structuralFileResult
+}
+
+func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language Language,
+	parse sourceMetricsParser) (map[string]structuralFileResult, error) {
+	checks := s.languageChecks(ctx, policy, language)
+	if !checks.required {
+		return map[string]structuralFileResult{}, nil
 	}
-	for _, selected := range s.files {
-		if selected.coverage.Language == language && selected.coverage.Status == "checked" {
-			results[selected.coverage.Path] = structuralFileResult{}
-		}
-	}
+	results := s.checkedLanguageFiles(language)
 	if len(results) == 0 {
 		return results, nil
 	}
-	var before, after []analyzedSource
+	if language == Go {
+		s = withGoContext(ctx, s)
+		s.goModules[review.Base] = s.pinnedGoModules(review.Base)
+		s.goModules[review.Head] = s.pinnedGoModules(review.Head)
+		parse = goPinnedParser(s, policy, parse)
+	}
+	before, base, err := s.parseBaseSources(ctx, policy, language, parse)
+	if err != nil {
+		return nil, err
+	}
+	analysis := languageAnalysis{
+		language: language, policy: policy, parse: parse, results: results,
+		before: before, base: base,
+	}
+	if err := s.parseHeadSources(ctx, &analysis); err != nil {
+		return nil, err
+	}
+	if language == Go {
+		s.resolveGoEvidence(ctx, policy, analysis.before, analysis.after, analysis.base)
+	}
+	analysis.compareSourceEvidence(ctx)
+	if checks.typeIndex {
+		if err := s.analyzeTypes(ctx, analysis); err != nil {
+			return nil, err
+		}
+	}
+	return s.compareLanguageSymbols(ctx, analysis, checks)
+}
+
+type languageChecks struct {
+	required, symbols, typeIndex, style, textMoves bool
+}
+
+func (s Selection) languageChecks(ctx context.Context, policy Policy, language Language) languageChecks {
+	metrics := slices.ContainsFunc(structuralRuleIDs(), func(id RuleID) bool {
+		return id != MaxFileLines && policy.Rule(language, id).Enabled
+	})
+	symbols := metrics || branchesEnabled(policy, language) || semanticEnabled(policy, language, false)
+	style := styleEnabled(policy, language)
+	textMoves := s.hasCrossFileFormattingCandidates(ctx, policy, language)
+	typeIndex := typesEnabled(policy, language) || duplicatesEnabled(policy, language) ||
+		policy.Rule(language, MaxBooleanParameters).Enabled
+	required := symbols || typeIndex || style || textMoves ||
+		policy.Rule(language, MaxFileLines).Enabled || semanticEnabled(policy, language, true)
+	return languageChecks{required, symbols, typeIndex, style, textMoves}
+}
+
+func (s Selection) compareLanguageSymbols(ctx context.Context, a languageAnalysis,
+	checks languageChecks) (map[string]structuralFileResult, error) {
+	policy, language, results := a.policy, a.language, a.results
+	before, after := a.before, a.after
+	if !checks.symbols && !checks.style && !checks.textMoves {
+		return results, nil
+	}
+	if language == Go && policy.Rule(Go, MaxBooleanParameters).Enabled {
+		resolveGoBooleanParameters(ctx, before, s.goModules[review.Base].externalEvidence())
+		resolveGoBooleanParameters(ctx, after, s.goModules[review.Head].externalEvidence())
+	}
+	after = s.includeCopyOrigins(language, after, a.base, a.headPaths)
+	matches, err := matchFunctions(ctx, before, after)
+	if err != nil {
+		return nil, err
+	}
+	if checks.textMoves {
+		collectFormattingMoves(ctx, before, after, matches, results)
+	}
+	if checks.style {
+		// Synthetic fragments have no pinned digest and must bypass the snapshot cache.
+		if err := compareStyle(
+			ctx, policy, language, before, after, matches, structuralAdapters[language].parse, results,
+		); err != nil {
+			return nil, err
+		}
+	}
+	if !checks.symbols {
+		return results, ctx.Err()
+	}
+	a.compareFunctionEvidence(ctx, structuralRuleIDs(), matches)
+	return results, ctx.Err()
+}
+
+func (s Selection) checkedLanguageFiles(language Language) map[string]structuralFileResult {
+	results := map[string]structuralFileResult{}
+	for _, selected := range s.files {
+		if selected.coverage.Language == language && selected.coverage.Status == coverageChecked {
+			results[selected.coverage.Path] = structuralFileResult{}
+		}
+	}
+	return results
+}
+
+type sourceMetricsParser func(context.Context, *review.SourceSnapshot, string) (sourceMetrics, error)
+
+func (s Selection) parseBaseSources(
+	ctx context.Context, policy Policy, language Language, parse sourceMetricsParser,
+) ([]analyzedSource, map[string]sourceMetrics, error) {
+	var before []analyzedSource
 	base := map[string]sourceMetrics{}
 	for i := range s.snapshot.Files {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		file := &s.snapshot.Files[i]
 		// A binary or unavailable Head does not make the regular Base unmeasurable.
@@ -113,105 +216,153 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 				_, suffix := matchLanguage(source.Path)
 				parsed, err := parse(ctx, source, suffix)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				base[source.Path] = parsed
 				before = append(before, analyzedSource{path: source.Path, language: language, metrics: parsed})
 			}
 		}
 	}
-	headPaths := map[string]bool{}
+	return before, base, nil
+}
+
+func (s Selection) parseHeadSources(ctx context.Context, analysis *languageAnalysis) error {
+	analysis.headPaths = map[string]bool{}
 	for i := range s.snapshot.Files {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
 		file := &s.snapshot.Files[i]
-		fileLanguage, suffix := matchLanguage(file.NewPath)
-		if file.Operation == "D" || fileLanguage != language || policy.sourceExclusion(file.NewPath, file.Head) != "" {
+		language, suffix := matchLanguage(file.NewPath)
+		if file.Operation == "D" || language != analysis.language ||
+			analysis.policy.sourceExclusion(file.NewPath, file.Head) != "" {
 			continue
 		}
-		headPaths[file.NewPath] = true
-		entry := analyzedSource{path: file.NewPath, language: language, hunks: file.Hunks}
-		if file.Operation != "A" && file.Operation != "C" && policy.sourceExclusion(file.OldPath, file.Base) == "" {
-			entry.predecessor = file.OldPath
-			entry.baseUnavailable = !base[file.OldPath].complete
+		entry, err := analysis.parseHeadSource(ctx, file, suffix)
+		if err != nil {
+			return err
 		}
-		if file.Head == nil || file.HeadIsSymlink || file.IsBinary || file.IsLFS || file.IsSubmodule {
-			// A surviving path with opaque content cannot prove an old declaration disappeared.
-			after = append(after, entry)
+		analysis.headPaths[file.NewPath] = true
+		analysis.after = append(analysis.after, entry)
+	}
+	return nil
+}
+
+func (a languageAnalysis) parseHeadSource(ctx context.Context, file *review.FileSnapshot,
+	suffix string) (analyzedSource, error) {
+	entry := analyzedSource{path: file.NewPath, language: a.language, hunks: file.Hunks}
+	if file.Operation != "A" && file.Operation != "C" && a.policy.sourceExclusion(file.OldPath, file.Base) == "" {
+		entry.predecessor = file.OldPath
+		entry.baseUnavailable = !a.base[file.OldPath].complete
+	}
+	if !structuralHeadAvailable(file) {
+		// A surviving path with opaque content cannot prove an old declaration disappeared.
+		return entry, nil
+	}
+	parsed, exists := a.base[file.NewPath]
+	if !exists || !a.sameSourceEvidence(file) {
+		var err error
+		parsed, err = a.parse(ctx, file.Head, suffix)
+		if err != nil {
+			return analyzedSource{}, err
+		}
+	}
+	entry.metrics = parsed
+	measureSelectedSource(&entry, a.policy, a.base[entry.predecessor], a.results)
+	return entry, nil
+}
+
+func (a languageAnalysis) sameSourceEvidence(file *review.FileSnapshot) bool {
+	// Go bindings can change with other files in the package.
+	if a.language == Go || file.Base == nil {
+		return false
+	}
+	return file.Base.Path == file.Head.Path && file.Base.Content == file.Head.Content
+}
+
+func structuralHeadAvailable(file *review.FileSnapshot) bool {
+	return file.Head != nil && !file.HeadIsSymlink && !file.IsBinary && !file.IsLFS && !file.IsSubmodule
+}
+
+func measureSelectedSource(
+	entry *analyzedSource, policy Policy, base sourceMetrics, results map[string]structuralFileResult,
+) {
+	result, selected := results[entry.path]
+	if !selected {
+		return
+	}
+
+	var reason string
+	switch {
+	case !entry.metrics.complete:
+		reason = entry.metrics.reason
+		if reason == "" {
+			reason = string(entry.language) + "_syntax_incomplete"
+		}
+	case entry.baseUnavailable:
+		reason = string(entry.language) + "_base_unavailable"
+	default:
+		entry.report = true
+		var previous *int
+		if entry.predecessor != "" {
+			value := base.codeLines
+			previous = &value
+		}
+		if finding, ok := structuralMetricFinding(
+			MaxFileLines, policy.Rule(entry.language, MaxFileLines), textLineRange(1, 1, 1),
+			previous, entry.metrics.codeLines,
+		); ok {
+			result.findings = append(result.findings, finding)
+		}
+	}
+	result.fileReason, result.symbolReason = reason, reason
+	results[entry.path] = result
+}
+
+func (s Selection) resolveGoEvidence(ctx context.Context, policy Policy, before, after []analyzedSource,
+	base map[string]sourceMetrics) {
+	if !semanticEnabled(policy, Go, false) && !semanticEnabled(policy, Go, true) {
+		return
+	}
+	if policy.Rule(Go, IgnoredError).Enabled {
+		resolveGoPackageDiscards(ctx, before, s.goModules[review.Base].externalEvidence())
+		resolveGoPackageDiscards(ctx, after, s.goModules[review.Head].externalEvidence())
+	}
+	limitShadowedGoNames(ctx, before)
+	limitShadowedGoNames(ctx, after)
+	for _, prior := range before {
+		base[prior.path] = prior.metrics
+	}
+}
+
+func (a languageAnalysis) compareSourceEvidence(ctx context.Context) {
+	policy, language := a.policy, a.language
+	semantic := semanticEnabled(policy, language, true)
+	for _, entry := range a.after {
+		if !entry.report {
 			continue
 		}
-		parsed, exists := base[file.NewPath]
-		if !exists || file.Base == nil || file.Base.Path != file.Head.Path || file.Base.Content != file.Head.Content {
-			var err error
-			parsed, err = parse(ctx, file.Head, suffix)
-			if err != nil {
-				return nil, err
+		prior := a.base[entry.predecessor]
+		result := a.results[entry.path]
+		result.compareBranchRegions(ctx, prior.branchRegions, entry, policy)
+		if semantic {
+			base := semanticRevision{
+				issues:     prior.semanticIssues,
+				limitation: func(id RuleID) string { return prior.semanticReasons[id] },
 			}
-		}
-		entry.metrics = parsed
-		result, selected := results[file.NewPath]
-		if selected {
-			var reason string
-			switch {
-			case !parsed.complete:
-				reason = parsed.reason
-				if reason == "" {
-					reason = string(language) + "_syntax_incomplete"
-				}
-			case entry.baseUnavailable:
-				reason = string(language) + "_base_unavailable"
-			default:
-				entry.report = true
-				var previous *int
-				if entry.predecessor != "" {
-					value := base[entry.predecessor].codeLines
-					previous = &value
-				}
-				if finding, ok := structuralMetricFinding(MaxFileLines, policy.Rule(language, MaxFileLines), textLineRange(1, 1, 1), previous, parsed.codeLines); ok {
-					result.findings = append(result.findings, finding)
-				}
+			head := semanticRevision{
+				issues:     entry.metrics.semanticIssues,
+				limitation: func(id RuleID) string { return entry.metrics.semanticReasons[id] },
 			}
-			result.fileReason, result.symbolReason = reason, reason
-			results[file.NewPath] = result
+			a.compareSemantic(ctx, &result, base, head, nil)
 		}
-		after = append(after, entry)
+		a.results[entry.path] = result
 	}
-	if language == Go && (semanticEnabled(policy, Go, false) || semanticEnabled(policy, Go, true)) {
-		if policy.Rule(Go, IgnoredError).Enabled {
-			resolveGoPackageDiscards(ctx, before)
-			resolveGoPackageDiscards(ctx, after)
-		}
-		limitShadowedGoNames(ctx, before)
-		limitShadowedGoNames(ctx, after)
-		for _, prior := range before {
-			base[prior.path] = prior.metrics
-		}
-	}
-	if semanticEnabled(policy, language, true) {
-		for _, entry := range after {
-			if !entry.report {
-				continue
-			}
-			prior := base[entry.predecessor]
-			result := results[entry.path]
-			result.compareSemantic(ctx, policy, language, prior.semanticIssues, entry.metrics.semanticIssues,
-				func(id RuleID) string { return prior.semanticReasons[id] }, func(id RuleID) string { return entry.metrics.semanticReasons[id] }, nil)
-			results[entry.path] = result
-		}
-	}
-	if measureTypes || measureDuplicates || policy.Rule(language, MaxBooleanParameters).Enabled {
-		if err := s.analyzeTypes(ctx, policy, language, parse, before, after, results); err != nil {
-			return nil, err
-		}
-	}
-	if !symbolsEnabled && !measureStyle {
-		return results, nil
-	}
-	if language == Go && policy.Rule(Go, MaxBooleanParameters).Enabled {
-		resolveGoBooleanParameters(ctx, before)
-		resolveGoBooleanParameters(ctx, after)
-	}
+}
+
+func (s Selection) includeCopyOrigins(
+	language Language, after []analyzedSource, base map[string]sourceMetrics, headPaths map[string]bool,
+) []analyzedSource {
 	for _, file := range s.snapshot.Files {
 		if file.Operation == "C" && !headPaths[file.OldPath] && base[file.OldPath].complete {
 			// A copy leaves its source behind, even if that source was omitted from the context.
@@ -219,22 +370,14 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 			headPaths[file.OldPath] = true
 		}
 	}
-	matches, err := matchFunctions(ctx, before, after)
-	if err != nil {
-		return nil, err
-	}
-	if measureStyle {
-		// Synthetic fragments have no pinned digest and must bypass the snapshot cache.
-		if err := compareStyle(ctx, policy, language, before, after, matches, structuralAdapters[language].parse, results); err != nil {
-			return nil, err
-		}
-	}
-	if !symbolsEnabled {
-		return results, ctx.Err()
-	}
+	return after
+}
+
+func (a languageAnalysis) compareFunctionEvidence(ctx context.Context, ids []RuleID, matches []functionMatch) {
+	policy, language, results := a.policy, a.language, a.results
 	for _, match := range matches {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return
 		}
 		result := results[match.file]
 		if match.ambiguous {
@@ -242,69 +385,109 @@ func (s Selection) analyzeLanguage(ctx context.Context, policy Policy, language 
 			results[match.file] = result
 			continue
 		}
-		for _, id := range ids {
-			rule := policy.Rule(language, id)
-			if id == MaxFileLines || !rule.Enabled {
-				continue
-			}
-			value, measured := match.function.values[id]
-			if id == MaxBooleanParameters && measured && match.function.booleanUnknown > 0 {
-				if value+match.function.booleanUnknown > rule.Threshold {
-					result.limitRule(id, "boolean_parameter_type_unproven")
-				}
-				if value <= rule.Threshold {
-					continue
-				}
-			}
-			if !measured {
-				reason := match.function.limitation(id)
-				if reason == "" {
-					reason = string(language) + "_metric_unavailable"
-				}
-				result.limitRule(id, reason)
-				continue
-			}
-			var previous *int
-			if match.before != nil {
-				old, measured := match.before.values[id]
-				if id == MaxBooleanParameters && match.before.booleanUnknown > 0 {
-					if value > rule.Threshold && value > old {
-						result.limitRule(id, "boolean_parameter_base_type_unproven")
-					}
-					if value <= old+match.before.booleanUnknown {
-						continue
-					}
-				}
-				if !measured {
-					reason := match.before.limitation(id)
-					if reason == "" {
-						reason = string(language) + "_symbol_comparison_limited"
-					}
-					result.limitRule(id, reason)
-					continue
-				}
-				previous = &old
-			}
-			finding, ok := structuralMetricFinding(id, rule, match.function.position, previous, value)
-			if !ok {
-				continue
-			}
-			if len(result.findings) == maxAnalyzerFindingsPerFile {
-				result.symbolReason = string(language) + "_finding_limit"
-				break
-			}
-			finding.DeclaringType, finding.Symbol = match.function.owner, match.function.name
-			result.findings = append(result.findings, finding)
-		}
+		result.compareFunctionMetrics(policy, language, ids, match)
 		result.compareBranches(ctx, match, language, policy)
 		var old functionMetrics
 		if match.before != nil {
 			old = *match.before
 		}
-		result.compareSemantic(ctx, policy, language, old.semanticIssues, match.function.semanticIssues, old.limitation, match.function.limitation, &match.function)
+		base := semanticRevision{old.semanticIssues, old.limitation}
+		head := semanticRevision{match.function.semanticIssues, match.function.limitation}
+		a.compareSemantic(ctx, &result, base, head, &match.function)
 		results[match.file] = result
 	}
-	return results, ctx.Err()
+}
+
+func (result *structuralFileResult) compareFunctionMetrics(
+	policy Policy, language Language, ids []RuleID, match functionMatch,
+) {
+	for _, id := range ids {
+		rule := policy.Rule(language, id)
+		if id == MaxFileLines || !rule.Enabled {
+			continue
+		}
+		value, measured := result.measureHeadFunction(id, rule, &match.function, language)
+		if !measured {
+			continue
+		}
+		previous, comparableBase := result.measureBaseFunction(id, rule, match.before, language, value)
+		if !comparableBase {
+			continue
+		}
+		finding, ok := structuralMetricFinding(id, rule, match.function.position, previous, value)
+		if !ok {
+			continue
+		}
+		if len(result.findings) == maxAnalyzerFindingsPerFile {
+			result.symbolReason = string(language) + "_finding_limit"
+			break
+		}
+		finding.DeclaringType, finding.Symbol = match.function.owner, match.function.name
+		result.findings = append(result.findings, finding)
+	}
+}
+
+func (result *structuralFileResult) measureHeadFunction(
+	id RuleID, rule RuleSettings, function *functionMetrics, language Language,
+) (int, bool) {
+	value, measured := function.values[id]
+	if id == MaxBooleanParameters && measured && function.booleanUnknown > 0 {
+		if value+function.booleanUnknown > rule.Threshold {
+			result.limitRule(id, booleanParameterLimitation(function, false))
+		}
+		if value <= rule.Threshold {
+			return 0, false
+		}
+	}
+	if !measured {
+		reason := function.limitation(id)
+		if reason == "" {
+			reason = string(language) + "_metric_unavailable"
+		}
+		result.limitRule(id, reason)
+		return 0, false
+	}
+	return value, true
+}
+
+func (result *structuralFileResult) measureBaseFunction(
+	id RuleID, rule RuleSettings, before *functionMetrics, language Language, value int,
+) (*int, bool) {
+	var previous *int
+	if before != nil {
+		old, measured := before.values[id]
+		if id == MaxBooleanParameters && before.booleanUnknown > 0 {
+			if value > rule.Threshold && value > old {
+				result.limitRule(id, booleanParameterLimitation(before, true))
+			}
+			if value <= old+before.booleanUnknown {
+				return nil, false
+			}
+		}
+		if !measured {
+			reason := before.limitation(id)
+			if reason == "" {
+				reason = string(language) + "_symbol_comparison_limited"
+			}
+			result.limitRule(id, reason)
+			return nil, false
+		}
+		previous = &old
+	}
+	return previous, true
+}
+
+func booleanParameterLimitation(function *functionMetrics, base bool) string {
+	if function.booleanUnknown == function.booleanDynamic {
+		return dynamicBooleanParameter
+	}
+	if function.booleanUnknown == function.goBooleanExternal {
+		return externalGoBooleanType
+	}
+	if base {
+		return "boolean_parameter_base_type_unproven"
+	}
+	return "boolean_parameter_type_unproven"
 }
 
 var structuralMetricLabels = map[RuleID]string{

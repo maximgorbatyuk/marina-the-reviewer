@@ -159,7 +159,7 @@ func TestStaticDuplicatePolicy(t *testing.T) {
 	for _, test := range []struct {
 		id                    RuleID
 		minimum, defaultValue int
-	}{{DuplicateCodeBlocks, 1, 10}, {DuplicateStringLiterals, 2, 2}} {
+	}{{DuplicateCodeBlocks, 1, 10}, {DuplicateStringLiterals, 2, 3}} {
 		key := strings.ToLower(string(test.id))
 		entry, ok := ruleByKey(key)
 		if !ok || entry.bound != LowerBound || entry.defaultValue.Threshold != test.defaultValue {
@@ -169,7 +169,7 @@ func TestStaticDuplicatePolicy(t *testing.T) {
 		if got := policy.Rule(Go, test.id); got != (RuleSettings{Threshold: 17, Severity: Error}) {
 			t.Errorf("invalid override of %s: %+v", key, got)
 		}
-		if got := policy.Rule(Java, test.id); got != (RuleSettings{Threshold: test.minimum, Severity: Warning}) {
+		if got := policy.Rule(Java, test.id); got != (RuleSettings{Threshold: test.minimum, Severity: entry.defaultValue.Severity}) {
 			t.Errorf("invalid minimum of %s: %+v", key, got)
 		}
 		if _, err := parsePolicy([]byte(fmt.Sprintf("%s = %d", key, test.minimum-1))); err == nil {

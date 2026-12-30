@@ -184,3 +184,42 @@ func TestStaticWebTernaryOccurrenceDelta(t *testing.T) {
 		})
 	}
 }
+
+func TestWebBranchesOutsideFunctions(t *testing.T) {
+	for _, suffix := range []string{".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"} {
+		t.Run(suffix, func(t *testing.T) {
+			path := "sample" + suffix
+			const source = "try { work(); } catch {}\nclass X {\n static { if (true) {} }\n field = true ? false ? 1 : 2 : 3;\n method = () => { if (true) {} };\n}\n"
+			result := pinnedStructuralResult(t, nil, map[string]string{path: source}, DefaultPolicy())
+			want := map[RuleID]int{EmptyCatch: 1, EmptyConditionalBlock: 2, NestedTernaryOperator: 1}
+			assertOutsideBranches(t, result, want)
+			result = pinnedStructuralResult(t, map[string]string{path: source}, map[string]string{path: "\n" + source}, DefaultPolicy())
+			assertOutsideBranches(t, result, nil)
+		})
+	}
+}
+
+func assertOutsideBranches(t *testing.T, result Result, want map[RuleID]int) {
+	t.Helper()
+	counts := map[RuleID]int{}
+	for _, f := range result.Findings {
+		for _, id := range branchRuleIDs() {
+			if id == f.RuleID {
+				counts[id]++
+				if f.Range.StartLine <= 0 || f.Range.StartColumn <= 0 {
+					t.Errorf("invalid finding range: %+v", f)
+				}
+			}
+		}
+	}
+	for id, count := range counts {
+		if count != want[id] {
+			t.Errorf("%s: got %d, want %d", id, count, want[id])
+		}
+	}
+	for id, count := range want {
+		if counts[id] != count {
+			t.Errorf("%s: got %d, want %d", id, counts[id], count)
+		}
+	}
+}

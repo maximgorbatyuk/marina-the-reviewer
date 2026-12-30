@@ -163,6 +163,10 @@ func collectRustSites(ctx context.Context, source string, node, parent transit.N
 		if kind != "type_item" {
 			scope = scope.startType(ctx, source, node, sites)
 		}
+	case "const_item", "static_item", "const_block":
+		if site, ok := rustBranchRegion(ctx, source, node, scope, &sites.branchBudget); ok {
+			sites.functions = append(sites.functions, site)
+		}
 	case "function_signature_item":
 		scope.types = scope.types.withParameters(ctx, source, node)
 		scope.recordTypeMethod(ctx, source, node, parent, sites)

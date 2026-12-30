@@ -59,7 +59,15 @@ var empty = @"";
 	} {
 		t.Run(string(tc.language), func(t *testing.T) {
 			const duplicate RuleID = "DUPLICATE_STRING_LITERALS"
-			result := managedSemanticFixture(t, tc.language, tc.path, tc.base, tc.head, func(id RuleID) bool { return id == duplicate })
+			policy := DefaultPolicy()
+			for id, setting := range policy.Rules[tc.language] {
+				setting.Enabled = id == duplicate
+				if setting.Enabled {
+					setting.Threshold = 2
+				}
+				policy.Rules[tc.language][id] = setting
+			}
+			result := pinnedStructuralResult(t, map[string]string{tc.path: tc.base}, map[string]string{tc.path: tc.head}, policy)
 			if result.Status != Complete || len(result.Findings) != len(tc.want) {
 				t.Fatalf("got %s with %d findings, want %d: %+v", result.Status, len(result.Findings), len(tc.want), result.Coverage)
 			}

@@ -61,8 +61,13 @@ func TestStaticExclusionsWithNoReadableSources(t *testing.T) {
 			if err := json.Unmarshal(output, &result); err != nil {
 				t.Fatal(err)
 			}
+			wantPolicy := test.coverageReason != "unsupported_language" && test.coverageReason != "deleted_source"
+			if (result.Policy != nil) != wantPolicy || (result.PolicySha256 != "") != wantPolicy ||
+				wantPolicy && result.PolicySha256 != result.Policy.Hash() {
+				t.Errorf("unexpected policy for %s: %+v, %q", test.path, result.Policy, result.PolicySha256)
+			}
 			if result.Status != test.status || result.Reason != test.resultReason || result.CheckedFiles != 0 ||
-				result.Policy != nil || result.PolicySha256 != "" || len(result.Analyzers) != 0 || len(result.Findings) != 0 {
+				len(result.Analyzers) != 0 || len(result.Findings) != 0 {
 				t.Fatalf("unexpected report for a diff with no readable sources: %+v", result)
 			}
 			if len(result.Coverage) != 1 || result.Coverage[0].Status != test.coverageStatus || result.Coverage[0].Reason != test.coverageReason {

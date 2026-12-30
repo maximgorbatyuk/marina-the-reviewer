@@ -17,9 +17,7 @@ import (
 
 // ExportPublic exports selected bundle content after removing private execution details.
 func (b *BundleStore) ExportPublic(destination string) error {
-	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("public bundle export requires a new destination directory")
-	}
+	destination = filepath.Clean(destination)
 	stage, err := b.StaticStageContext(context.Background())
 	if err != nil {
 		return err
@@ -94,7 +92,7 @@ func (b *BundleStore) ExportPublic(destination string) error {
 		}
 		include(ref)
 	}
-	target, err := runstore.NewContentStoreWithLimits(destination, b.Content.Limits)
+	target, err := openPublicBundleDestination(destination, b.Content.Limits)
 	if err != nil {
 		return err
 	}
@@ -121,4 +119,17 @@ func (b *BundleStore) ExportPublic(destination string) error {
 	exporter := Identity()
 	manifest.Exporter = &exporter
 	return runstore.AtomicJSON(filepath.Join(destination, "bundle.json"), manifest)
+}
+
+func openPublicBundleDestination(path string, limits runstore.ContentLimits) (*runstore.ContentStore, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil, errors.New("public bundle export requires a new destination directory")
+		}
+		return nil, err
+	}
+	return runstore.NewContentStoreWithLimits(path, limits)
 }

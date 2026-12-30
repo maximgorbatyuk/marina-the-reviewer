@@ -218,3 +218,16 @@ func TestStaticJavaSwitchBranchReplacement(t *testing.T) {
 		t.Fatalf("wrong catch replacement: %+v", finding)
 	}
 }
+
+func TestJavaInitializerBranches(t *testing.T) {
+	const source = `class Sample {
+	static { try { work(); } catch (Exception ignored) {} }
+	{ try { work(); } catch (Exception ignored) { /* TODO */ } }
+	int field = true ? false ? 1 : 2 : 3;
+	Object nested = new Object() { { try { work(); } catch (Exception ignored) {} } };
+	void work() {}
+}
+`
+	result := pinnedStructuralResult(t, nil, map[string]string{"Sample.java": source}, DefaultPolicy())
+	assertOutsideBranches(t, result, map[RuleID]int{EmptyCatch: 3, NestedTernaryOperator: 1})
+}

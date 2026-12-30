@@ -65,9 +65,15 @@ func (b *goBindings) collect(site *goMetricSite, evidence *semanticEvidence) {
 				b.declared(node.Key, evidence)
 				b.declared(node.Value, evidence)
 			}
-		case *ast.ValueSpec:
-			for _, name := range node.Names {
-				b.declared(name, evidence)
+		case *ast.GenDecl:
+			if node.Tok == token.VAR {
+				for _, spec := range node.Specs {
+					if values, ok := spec.(*ast.ValueSpec); ok {
+						for _, name := range values.Names {
+							b.declared(name, evidence)
+						}
+					}
+				}
 			}
 		case *ast.BinaryExpr:
 			b.comparison(node, evidence)

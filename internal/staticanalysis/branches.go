@@ -9,107 +9,6 @@ import (
 	"strconv"
 )
 
-const (
-	maxBranchGroupsPerFunction = 4096
-	maxBranchTokensPerFile     = 1 << 18
-	maxBranchBytesPerFile      = 16 << 20
-)
-
-type branchSpan struct{ start, end int }
-
-func (s branchSpan) valid() bool { return s.start >= 0 && s.end > s.start }
-
-type branchArm struct {
-	condition, body             branchSpan
-	stable, empty, fallsThrough bool
-	conditionShape, bodyShape   string
-}
-
-type branchGroup struct {
-	rule                        RuleID
-	anchor, detail, at, related branchSpan
-	slot                        string
-	arms                        []branchArm
-}
-
-type branchEvidence struct {
-	groups          []branchGroup
-	limitedSwitches []branchSpan
-	ruleReasons     map[RuleID]string
-	limited         bool
-}
-
-func (e *branchEvidence) limitRule(id RuleID, reason string) {
-	if e.ruleReasons == nil {
-		e.ruleReasons = map[RuleID]string{}
-	}
-	e.ruleReasons[id] = reason
-}
-
-func (e *branchEvidence) add(group branchGroup) {
-	if len(e.groups) >= maxBranchGroupsPerFunction {
-		e.limited = true
-		return
-	}
-	e.groups = append(e.groups, group)
-}
-
-func (e *branchEvidence) ifChain(arms []branchArm) {
-	if len(arms) > 0 {
-		e.add(branchGroup{rule: DuplicateConditions, anchor: arms[0].condition, arms: slices.Clone(arms)})
-	}
-}
-
-func (e *branchEvidence) switchCases(selector branchSpan, arms []branchArm) {
-	if len(arms) > 1 {
-		e.add(branchGroup{rule: DuplicateSwitchCases, anchor: selector, arms: slices.Clone(arms)})
-	}
-}
-
-func (e *branchEvidence) limitedSwitch(selector branchSpan) {
-	if !selector.valid() || len(e.limitedSwitches) >= maxBranchGroupsPerFunction {
-		e.limitRule(DuplicateSwitchCases, "rust_conditional_compilation")
-		return
-	}
-	e.limitedSwitches = append(e.limitedSwitches, selector)
-}
-
-func (e *branchEvidence) emptyCatch(header, body, tryBody branchSpan) {
-	e.add(branchGroup{rule: EmptyCatch, anchor: header, detail: tryBody, at: body})
-}
-
-func (e *branchEvidence) nestedTernary(outerCondition, innerCondition, outer, inner, outerAlternative branchSpan) {
-	slot := "consequence"
-	if inner.start >= outerCondition.start && inner.end <= outerCondition.end {
-		slot = "condition"
-	} else if outerAlternative.valid() && inner.start >= outerAlternative.start {
-		slot = "alternative"
-	}
-	e.add(branchGroup{rule: NestedTernaryOperator, anchor: outerCondition, detail: innerCondition, at: inner, related: outer, slot: slot})
-}
-
-func (e *branchEvidence) relocate(offset func(int) int) {
-	move := func(span *branchSpan) {
-		if span.valid() {
-			span.start, span.end = offset(span.start), offset(span.end)
-		}
-	}
-	for i := range e.groups {
-		group := &e.groups[i]
-		move(&group.anchor)
-		move(&group.detail)
-		move(&group.at)
-		move(&group.related)
-		for j := range group.arms {
-			move(&group.arms[j].condition)
-			move(&group.arms[j].body)
-		}
-	}
-	for i := range e.limitedSwitches {
-		move(&e.limitedSwitches[i])
-	}
-}
-
 type branchCandidate struct {
 	rule        RuleID
 	key, local  string
@@ -227,12 +126,59 @@ func (result *structuralFileResult) compareBranches(ctx context.Context, match f
 		}
 		position := match.function.position
 		finding := Finding{RuleID: issue.rule, Severity: policy.Rule(language, issue.rule).Severity, DeclaringType: match.function.owner,
-			Symbol: match.function.name, Range: issue.position, SymbolRange: &position, Message: branchMessages[issue.rule]}
+			Symbol: match.function.name, Range: issue.position, Message: branchMessages[issue.rule]}
+		if finding.Symbol != "" || finding.DeclaringType != "" {
+			finding.SymbolRange = &position
+		}
 		if issue.related != (Range{}) {
 			finding.Related = []RelatedLocation{{Path: match.file, Range: issue.related}}
 		}
 		result.findings = append(result.findings, finding)
 	}
+}
+
+func (result *structuralFileResult) compareBranchRegions(ctx context.Context, before []functionMetrics, entry analyzedSource, policy Policy) {
+	if len(entry.metrics.branchRegions) == 0 || !branchesEnabled(policy, entry.language) {
+		return
+	}
+	pairing := symbolPairing{}
+	prior := analyzedSource{path: entry.predecessor, language: entry.language}
+	lines := symbolLineMap(ctx, entry.hunks, false)
+	for i := range before {
+		pairing.before = append(pairing.before, functionRef{file: &prior, function: &before[i], pairPath: prior.path, baseLine: before[i].position.StartLine})
+	}
+	for i := range entry.metrics.branchRegions {
+		region := &entry.metrics.branchRegions[i]
+		pairing.after = append(pairing.after, functionRef{file: &entry, function: region, pairPath: entry.predecessor,
+			baseLine: projectSymbolLine(lines, region.position.StartLine)})
+	}
+	pairing.used = make([]bool, len(pairing.before))
+	pairing.matched = make([]*functionMetrics, len(pairing.after))
+	pairing.uncertain = make([]bool, len(pairing.after))
+	pairing.match(ctx, branchRegionPosition, false)
+	pairing.match(ctx, pinnedBody, false)
+	pairing.match(ctx, pinnedSignature, false)
+	pairing.markUncertain(ctx, pinnedSignature)
+	for i, region := range entry.metrics.branchRegions {
+		if ctx.Err() != nil {
+			return
+		}
+		if pairing.uncertain[i] {
+			for _, id := range branchRuleIDs() {
+				if applicableBranchRule(entry.language, id) && policy.Rule(entry.language, id).Enabled {
+					result.limitRule(id, "branch_region_comparison_limited")
+				}
+			}
+			continue
+		}
+		result.compareBranches(ctx, functionMatch{file: entry.path, function: region, before: pairing.matched[i], branchLines: lines}, entry.language, policy)
+	}
+}
+
+func branchRegionPosition(ref functionRef) (symbolMatchKey, bool) {
+	key, ok := pinnedSignature(ref)
+	key.line, key.column = ref.baseLine, ref.function.position.StartColumn
+	return key, ok && key.line > 0
 }
 
 type branchIssueKey struct {
@@ -364,42 +310,34 @@ func (b *branchBuilder) findings(evidence branchEvidence) ([]branchCandidate, ma
 func (b *branchBuilder) ifFindings(arms []branchArm, findings []branchCandidate, limits map[RuleID]string) []branchCandidate {
 	seen := map[string]bool{}
 	stable := map[string]branchSpan{}
-	conditionContext, emptyContext := "-", "-"
-	if len(arms) > 1 || slices.ContainsFunc(arms, func(arm branchArm) bool { return arm.empty }) {
-		for _, adjacent := range arms {
-			if !adjacent.empty && adjacent.body.valid() {
-				emptyContext = b.key(adjacent.body) + ":" + adjacent.bodyShape
-				break
-			}
-		}
-		last := arms[len(arms)-1]
-		if !last.condition.valid() && !last.empty && last.body.valid() {
-			conditionContext = b.key(last.body) + ":" + last.bodyShape
-		} else {
-			conditionContext = emptyContext
-		}
-	}
+	conditionContext, emptyContext := b.ifContexts(arms)
 	for _, arm := range arms {
 		condition := b.key(arm.condition)
 		if condition == "" {
 			break
 		}
 		condition += ":" + arm.conditionShape
-		key := condition + ":" + conditionContext
 		if arm.condition.valid() {
-			previous, proven := stable[condition]
+			binding := condition + ":" + arm.conditionBinding
+			key := binding + ":" + conditionContext
+			previous, proven := stable[binding]
 			switch {
 			case proven && arm.stable:
-				findings = append(findings, branchCandidate{rule: DuplicateConditions, key: key, local: condition, at: arm.condition, related: previous})
-			case seen[condition]:
+				findings = append(findings, branchCandidate{
+					rule: DuplicateConditions, key: key, local: binding, at: arm.condition, related: previous,
+				})
+			case seen[binding]:
 				limits[DuplicateConditions] = "condition_stability_unproven"
-				findings = append(findings, branchCandidate{rule: DuplicateConditions, key: key, local: condition, at: arm.condition, unproven: true})
+				findings = append(findings, branchCandidate{
+					rule: DuplicateConditions, key: key, local: binding, at: arm.condition, unproven: true,
+				})
 			}
-			seen[condition] = true
-			if !arm.stable {
+			seen[binding] = true
+			switch {
+			case !arm.stable:
 				clear(stable)
-			} else if !proven {
-				stable[condition] = arm.condition
+			case !proven:
+				stable[binding] = arm.condition
 			}
 		}
 		if arm.empty && arm.body.valid() {
@@ -407,6 +345,24 @@ func (b *branchBuilder) ifFindings(arms []branchArm, findings []branchCandidate,
 		}
 	}
 	return b.bodyMatches(arms, "if", IdenticalBranches, findings)
+}
+
+func (b *branchBuilder) ifContexts(arms []branchArm) (condition, empty string) {
+	empty = "-"
+	if len(arms) <= 1 && !slices.ContainsFunc(arms, func(arm branchArm) bool { return arm.empty }) {
+		return empty, empty
+	}
+	for _, adjacent := range arms {
+		if !adjacent.empty && adjacent.body.valid() {
+			empty = b.key(adjacent.body) + ":" + adjacent.bodyShape
+			break
+		}
+	}
+	last := arms[len(arms)-1]
+	if !last.condition.valid() && !last.empty && last.body.valid() {
+		return b.key(last.body) + ":" + last.bodyShape, empty
+	}
+	return empty, empty
 }
 
 func (b *branchBuilder) bodyMatches(arms []branchArm, anchor string, rule RuleID, findings []branchCandidate) []branchCandidate {

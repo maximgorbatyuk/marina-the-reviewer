@@ -10,7 +10,12 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
-const maxAnalyzerFindingsPerFile = 4096
+const (
+	maxAnalyzerFindingsPerFile = 4096
+	coverageChecked            = "checked"
+	coverageLimited            = "limited"
+	unsupportedLanguage        = "unsupported_language"
+)
 
 // Status distinguishes completed analysis from gaps in coverage.
 type Status string
@@ -63,9 +68,10 @@ type Finding struct {
 
 // RuleCoverage distinguishes a clear check from a rule that was disabled or limited.
 type RuleCoverage struct {
-	RuleID RuleID `json:"ruleId"`
-	Status string `json:"status"`
-	Reason string `json:"reason,omitempty"`
+	RuleID          RuleID `json:"ruleId"`
+	Status          string `json:"status"`
+	Reason          string `json:"reason,omitempty"`
+	EvidenceLimited bool   `json:"evidenceLimited,omitempty"`
 }
 
 // FileCoverage records why a changed file could not be fully checked.
@@ -85,6 +91,7 @@ type Result struct {
 	StartSha       string                      `json:"startSha"`
 	HeadSha        string                      `json:"headSha"`
 	ManifestSha256 string                      `json:"manifestSha256"`
+	PolicyApplied  bool                        `json:"policyApplied,omitempty"`
 	Policy         *Policy                     `json:"policy,omitempty"`
 	PolicySha256   string                      `json:"policySha256,omitempty"`
 	Context        *review.StaticContextRecord `json:"context,omitempty"`
@@ -117,6 +124,7 @@ func (r Result) MeetsSeverity(minimum Severity) bool {
 
 // Selection keeps snapshots validated before the caller reads local settings.
 type Selection struct {
+	goModules   [2]goModuleIndex
 	snapshot    review.Snapshot
 	files       []selectedFile
 	checked     int
@@ -169,23 +177,8 @@ func Select(ctx context.Context, snapshot review.Snapshot) (Selection, error) {
 		if file.Operation == "context" {
 			continue
 		}
-		coverage := FileCoverage{Path: file.NewPath, Language: DetectLanguage(file.NewPath), Status: "checked"}
-		switch {
-		case file.Operation == "D":
-			coverage.Status, coverage.Reason = "skipped", "deleted_source"
-		case coverage.Language == "":
-			coverage.Status, coverage.Reason = "skipped", "unsupported_language"
-		case file.HeadIsSymlink || file.BaseIsSymlink:
-			coverage.Status, coverage.Reason = "limited", "symbolic_link"
-		case file.IsSubmodule:
-			coverage.Status, coverage.Reason = "limited", "submodule"
-		case file.IsLFS:
-			coverage.Status, coverage.Reason = "limited", "external_lfs_source"
-		case file.IsBinary:
-			coverage.Status, coverage.Reason = "limited", "binary_source"
-		case file.SkipReason != "" || file.Head == nil || file.Base == nil && file.Operation != "A":
-			coverage.Status, coverage.Reason = "limited", "source_unavailable"
-		default:
+		coverage := initialCoverage(file)
+		if coverage.Status == coverageChecked {
 			selection.checked++
 		}
 		selection.files = append(selection.files, selectedFile{file, coverage})
@@ -193,16 +186,39 @@ func Select(ctx context.Context, snapshot review.Snapshot) (Selection, error) {
 	return selection, nil
 }
 
+func initialCoverage(file *review.FileSnapshot) FileCoverage {
+	coverage := FileCoverage{Path: file.NewPath, Language: DetectLanguage(file.NewPath), Status: coverageChecked}
+	switch {
+	case file.Operation == "D":
+		coverage.Status, coverage.Reason = string(Skipped), "deleted_source"
+	case coverage.Language == "":
+		coverage.Status, coverage.Reason = string(Skipped), unsupportedLanguage
+	case file.HeadIsSymlink || file.BaseIsSymlink:
+		coverage.Status, coverage.Reason = coverageLimited, "symbolic_link"
+	case file.IsSubmodule:
+		coverage.Status, coverage.Reason = coverageLimited, "submodule"
+	case file.IsLFS:
+		coverage.Status, coverage.Reason = coverageLimited, "external_lfs_source"
+	case file.IsBinary:
+		coverage.Status, coverage.Reason = coverageLimited, "binary_source"
+	case file.SkipReason != "" || file.Head == nil || file.Base == nil && file.Operation != "A":
+		coverage.Status, coverage.Reason = coverageLimited, "source_unavailable"
+
+	}
+	return coverage
+}
+
 // NeedsPolicy allows path exclusions even when supported files cannot be read.
 func (s Selection) NeedsPolicy() bool {
 	return slices.ContainsFunc(s.files, func(file selectedFile) bool {
-		return file.coverage.Status == "checked" || file.coverage.Status == "limited"
+		return file.coverage.Status == coverageChecked || file.coverage.Status == coverageLimited
 	})
 }
 
 // Analyze applies the same resolved policy to both sides of each change.
 func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
-	if s.NeedsPolicy() {
+	needsPolicy := s.NeedsPolicy()
+	if needsPolicy {
 		if err := policy.Validate(); err != nil {
 			return Result{}, err
 		}
@@ -212,26 +228,57 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 	}
 	result := Result{
 		SchemaVersion: 1, Kind: "StaticReviewResult", Status: Complete,
-		BaseSha: s.snapshot.BaseSha, StartSha: s.snapshot.StartSha, HeadSha: s.snapshot.HeadSha, ManifestSha256: s.snapshot.ManifestSha256,
-		Analyzers: []string{}, Coverage: []FileCoverage{}, Findings: []Finding{}, CheckedFiles: s.checked,
+		BaseSha: s.snapshot.BaseSha, StartSha: s.snapshot.StartSha, HeadSha: s.snapshot.HeadSha,
+		ManifestSha256: s.snapshot.ManifestSha256,
+		Analyzers:      []string{}, Coverage: []FileCoverage{}, Findings: []Finding{}, CheckedFiles: s.checked,
 	}
-	if s.checked != 0 {
-		result.Policy, result.PolicySha256 = &policy, policy.Hash()
-		s.webCache = map[webSourceKey]sourceMetrics{}
-		result.Analyzers = append(result.Analyzers, "text-formatting/v1")
-		if err := s.prepareTypeContext(ctx, policy); err != nil {
-			return Result{}, err
-		}
-		if s.context != nil {
-			metadata := s.context.Record()
-			result.Context = &metadata
-			if s.typeContext {
-				result.Analyzers = append(result.Analyzers, "type-index/v1")
-			} else {
-				result.Analyzers = append(result.Analyzers, "pinned-source-context/v1")
-			}
-		}
+	if needsPolicy {
+		result.PolicyApplied, result.Policy, result.PolicySha256 = true, &policy, policy.Hash()
 	}
+	if err := s.prepareSources(ctx, policy, &result); err != nil {
+		return Result{}, err
+	}
+	structures, err := s.analyzeSources(ctx, policy, &result)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := s.collectCoverage(ctx, policy, structures, &result); err != nil {
+		return Result{}, err
+	}
+	slices.SortFunc(result.Coverage, func(a, b FileCoverage) int { return cmp.Compare(a.Path, b.Path) })
+	slices.SortStableFunc(result.Findings, func(a, b Finding) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Range.StartLine, b.Range.StartLine),
+			cmp.Compare(a.Range.StartColumn, b.Range.StartColumn), cmp.Compare(a.RuleID, b.RuleID),
+			slices.CompareFunc(a.Related, b.Related, compareRelatedLocations),
+			cmp.Compare(a.Range.EndLine, b.Range.EndLine), cmp.Compare(a.Range.EndColumn, b.Range.EndColumn))
+	})
+	return result, ctx.Err()
+}
+
+func (s *Selection) prepareSources(ctx context.Context, policy Policy, result *Result) error {
+	if s.checked == 0 {
+		return nil
+	}
+	s.webCache = map[webSourceKey]sourceMetrics{}
+	result.Analyzers = append(result.Analyzers, "text-formatting/v1")
+	if err := s.prepareTypeContext(ctx, policy); err != nil {
+		return err
+	}
+	if s.context == nil {
+		return nil
+	}
+	metadata := s.context.Record()
+	result.Context = &metadata
+	if s.typeContext {
+		result.Analyzers = append(result.Analyzers, "type-index/v1")
+	} else {
+		result.Analyzers = append(result.Analyzers, "pinned-source-context/v1")
+	}
+	return nil
+}
+
+func (s Selection) analyzeSources(ctx context.Context, policy Policy,
+	result *Result) (map[string]structuralFileResult, error) {
 	structuralFiles := map[string]structuralFileResult{}
 	checkedBranches := false
 	checkedSemantics := false
@@ -244,16 +291,18 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 		}
 		files, err := s.analyzeLanguage(ctx, policy, language, s.parseMetrics)
 		if err != nil {
-			return Result{}, err
+			return nil, err
 		}
-		if len(files) != 0 {
-			maps.Copy(structuralFiles, files)
-			result.Analyzers = append(result.Analyzers, adapter.identity)
-			checkedBranches = checkedBranches || branchesEnabled(policy, language)
-			checkedSemantics = checkedSemantics || semanticEnabled(policy, language, false) || semanticEnabled(policy, language, true)
-			checkedDuplicates = checkedDuplicates || duplicatesEnabled(policy, language)
-			checkedStyle = checkedStyle || styleEnabled(policy, language)
+		if len(files) == 0 {
+			continue
 		}
+		maps.Copy(structuralFiles, files)
+		result.Analyzers = append(result.Analyzers, adapter.identity)
+		checkedBranches = checkedBranches || branchesEnabled(policy, language)
+		checkedSemantics = checkedSemantics || semanticEnabled(policy, language, false) ||
+			semanticEnabled(policy, language, true)
+		checkedDuplicates = checkedDuplicates || duplicatesEnabled(policy, language)
+		checkedStyle = checkedStyle || styleEnabled(policy, language)
 	}
 	if checkedBranches {
 		result.Analyzers = append(result.Analyzers, "syntax-branches/v1")
@@ -267,81 +316,29 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 	if checkedStyle {
 		result.Analyzers = append(result.Analyzers, "source-conventions/v1")
 	}
+	return structuralFiles, nil
+}
+
+func (s Selection) collectCoverage(ctx context.Context, policy Policy, structures map[string]structuralFileResult,
+	result *Result) error {
 	unsupported := 0
 	excluded := 0
 	for _, selection := range s.files {
 		if err := ctx.Err(); err != nil {
-			return Result{}, err
+			return err
 		}
 		coverage := selection.coverage
-		if coverage.Status == "checked" {
-			file := selection.file
-			var base *string
-			if file.Base != nil {
-				base = &file.Base.Content
-			}
-			findings, complete, err := compareText(ctx, base, file.Head.Content, policy, coverage.Language, file.Hunks)
-			if err != nil {
-				return Result{}, err
-			}
-			textReason := ""
-			if !complete {
-				textReason = "limited_text_comparison"
-			}
-			structure := structuralFiles[coverage.Path]
-			findings = append(findings, structure.findings...)
-			violations := map[RuleID]bool{}
-			for _, finding := range findings {
-				finding.Path, finding.Source, finding.Language = coverage.Path, "static", coverage.Language
-				result.Findings = append(result.Findings, finding)
-				violations[finding.RuleID] = true
-			}
-			for _, id := range formattingRuleIDs() {
-				coverage.addRule(id, policy, violations[id], textReason)
-			}
-			if _, exists := structuralAdapters[coverage.Language]; exists {
-				for _, id := range append(structuralRuleIDs(), branchRuleIDs()...) {
-					if !applicableBranchRule(coverage.Language, id) {
-						coverage.Rules = append(coverage.Rules, RuleCoverage{id, "not_applicable", "syntax_not_applicable"})
-						continue
-					}
-					reason := structure.symbolReason
-					if id == MaxFileLines {
-						reason = structure.fileReason
-					} else if reason == "" {
-						reason = structure.ruleReasons[id]
-					}
-					coverage.addRule(id, policy, violations[id], reason)
-				}
-				for _, id := range typeRuleIDs() {
-					coverage.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
-				}
-				for _, id := range semanticRuleIDs() {
-					if !semanticApplicable(coverage.Language, id) {
-						coverage.Rules = append(coverage.Rules, RuleCoverage{id, "not_applicable", "syntax_not_applicable"})
-						continue
-					}
-					reason := structure.symbolReason
-					if id == UnusedImport {
-						reason = structure.fileReason
-					}
-					coverage.addRule(id, policy, violations[id], cmp.Or(reason, structure.ruleReasons[id]))
-				}
-				for _, id := range duplicateRuleIDs() {
-					coverage.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
-				}
-				for _, id := range styleRuleIDs() {
-					coverage.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
-				}
+		if coverage.Status == coverageChecked {
+			if err := result.addFile(ctx, policy, selection.file, &coverage, structures[coverage.Path]); err != nil {
+				return err
 			}
 		}
-		if coverage.Status == "limited" {
+		if coverage.Status == coverageLimited {
 			result.Status = Partial
 		}
-		if coverage.Reason == "unsupported_language" {
-			unsupported++
-		}
 		switch coverage.Reason {
+		case unsupportedLanguage:
+			unsupported++
 		case "generated_source", "vendor_source", "configured_source_exclusion":
 			excluded++
 		}
@@ -349,31 +346,118 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 	}
 	if result.Status == Complete && s.checked == 0 {
 		result.Status = Skipped
-		switch {
-		case len(s.files) == 0:
-			result.Reason = "empty_diff"
-		case unsupported == len(s.files):
-			result.Reason = "unsupported_language"
-		case excluded != 0:
-			result.Reason = "excluded_sources"
-		default:
-			result.Reason = "no_changed_sources"
+		result.Reason = skippedReason(len(s.files), unsupported, excluded)
+	}
+	return nil
+}
+
+func skippedReason(total, unsupported, excluded int) string {
+	switch {
+	case total == 0:
+		return "empty_diff"
+	case unsupported == total:
+		return unsupportedLanguage
+	case excluded != 0:
+		return "excluded_sources"
+	default:
+		return "no_changed_sources"
+	}
+}
+
+func (r *Result) addFile(ctx context.Context, policy Policy, file *review.FileSnapshot,
+	coverage *FileCoverage, structure structuralFileResult) error {
+	var base *string
+	if file.Base != nil {
+		base = &file.Base.Content
+	}
+	findings, reasons, err := compareText(ctx, policy, coverage.Language, textComparison{
+		base: base, head: file.Head.Content, hunks: file.Hunks, moves: structure.textMoves,
+	})
+	if err != nil {
+		return err
+	}
+	violations := map[RuleID]bool{}
+	for _, finding := range append(findings, structure.findings...) {
+		finding.Path, finding.Source, finding.Language = coverage.Path, "static", coverage.Language
+		r.Findings = append(r.Findings, finding)
+		violations[finding.RuleID] = true
+	}
+	for _, id := range formattingRuleIDs() {
+		coverage.addRule(id, policy, violations[id], reasons[id])
+	}
+	if _, exists := structuralAdapters[coverage.Language]; exists {
+		coverage.addStructuralRules(policy, structure, violations)
+	}
+	return nil
+}
+
+func (file *FileCoverage) addStructuralRules(policy Policy, structure structuralFileResult,
+	violations map[RuleID]bool) {
+	for _, id := range append(structuralRuleIDs(), branchRuleIDs()...) {
+		if !applicableBranchRule(file.Language, id) {
+			file.notApplicable(id)
+			continue
+		}
+		reason := cmp.Or(structure.symbolReason, structure.ruleReasons[id])
+		if id == MaxFileLines {
+			reason = structure.fileReason
+		}
+		file.addRule(id, policy, violations[id], reason)
+	}
+	addFileRules := func(ids []RuleID) {
+		for _, id := range ids {
+			file.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
 		}
 	}
-	slices.SortFunc(result.Coverage, func(a, b FileCoverage) int { return cmp.Compare(a.Path, b.Path) })
-	slices.SortStableFunc(result.Findings, func(a, b Finding) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Range.StartLine, b.Range.StartLine),
-			cmp.Compare(a.Range.StartColumn, b.Range.StartColumn), cmp.Compare(a.RuleID, b.RuleID),
-			slices.CompareFunc(a.Related, b.Related, compareRelatedLocations),
-			cmp.Compare(a.Range.EndLine, b.Range.EndLine), cmp.Compare(a.Range.EndColumn, b.Range.EndColumn))
+	addFileRules(typeRuleIDs())
+	for _, id := range semanticRuleIDs() {
+		if !semanticApplicable(file.Language, id) {
+			file.notApplicable(id)
+			continue
+		}
+		reason := structure.symbolReason
+		if id == UnusedImport {
+			reason = structure.fileReason
+		}
+		file.addRule(id, policy, violations[id], cmp.Or(reason, structure.ruleReasons[id]))
+	}
+	addFileRules(duplicateRuleIDs())
+	addFileRules(styleRuleIDs())
+}
+
+func (file *FileCoverage) notApplicable(id RuleID) {
+	file.Rules = append(file.Rules, RuleCoverage{
+		RuleID: id, Status: "not_applicable", Reason: "syntax_not_applicable",
 	})
-	return result, ctx.Err()
 }
 
 func compareRelatedLocations(a, b RelatedLocation) int {
 	return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Range.StartLine, b.Range.StartLine),
 		cmp.Compare(a.Range.StartColumn, b.Range.StartColumn), cmp.Compare(a.Range.EndLine, b.Range.EndLine),
 		cmp.Compare(a.Range.EndColumn, b.Range.EndColumn))
+}
+
+const (
+	dynamicBooleanParameter = "dynamic_boolean_parameter_type_unproven"
+	externalGoErrorType     = "external_go_error_result_unverified"
+	externalGoBooleanType   = "external_go_boolean_parameter_type_unverified"
+	externalGoReference     = "external_go_referenced_type_unverified"
+)
+
+func evidenceLimited(reason string) bool {
+	switch reason {
+	case dynamicBooleanParameter, externalGoErrorType, externalGoBooleanType, externalGoReference:
+		return true
+	default:
+		return false
+	}
+}
+
+func preferredLimitation(current, next string) string {
+	if current == "" || evidenceLimited(current) && next != "" && !evidenceLimited(next) {
+		return next
+	}
+	return current
 }
 
 func (file *FileCoverage) addRule(id RuleID, policy Policy, violation bool, reason string) {
@@ -384,10 +468,11 @@ func (file *FileCoverage) addRule(id RuleID, policy Policy, violation bool, reas
 	case violation:
 		rule.Status = "violation"
 	case reason != "":
-		rule.Status = "limited"
+		rule.Status = coverageLimited
 	}
-	if rule.Reason != "" {
-		file.Status = "limited"
+	rule.EvidenceLimited = evidenceLimited(rule.Reason)
+	if rule.Reason != "" && !rule.EvidenceLimited {
+		file.Status = coverageLimited
 		if file.Reason == "" {
 			file.Reason = rule.Reason
 		}

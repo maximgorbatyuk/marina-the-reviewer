@@ -306,3 +306,46 @@ func TestStaticTodoDoesNotStopAI(t *testing.T) {
 		t.Fatalf("informational TODO should allow AI: exit %d, requests %d, static %+v, stderr %q", code, calls.Load(), report.Static, stderr)
 	}
 }
+
+func TestTopLevelBranchesStopBeforeAI(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"module", "const raw: string = 'bad'\ntry { JSON.parse(raw) } catch {}\nif (raw) {}\n"},
+		{"function", "function run(raw: string) {\ntry { JSON.parse(raw) } catch {}\nif (raw) {}\n}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			repo := staticTestRepository(t, map[string]string{"main.ts": tc.source})
+			cfg, calls := staticLocalProvider(t)
+			code, out, stderr := invokeStaticWorkflow(t, "review", "--repo", repo, "--base", "HEAD^",
+				"--config", cfg, "--stop-before-ai-on", "warning")
+			got := readStaticCombinedTest(t, out)
+			rules := map[string]int{}
+			for _, f := range got.Static.Findings {
+				rules[string(f.RuleID)]++
+			}
+			if code != 10 || calls.Load() != 0 || got.AIReason != "stopped_before_ai" || len(rules) != 2 ||
+				rules["EMPTY_CATCH"] != 1 || rules["EMPTY_CONDITIONAL_BLOCK"] != 1 {
+				t.Fatalf("exit %d, calls %d, reason %s, findings %+v, stderr %q", code, calls.Load(), got.AIReason, got.Static.Findings, stderr)
+			}
+		})
+	}
+}
+
+func TestDuplicateStringsStopOnlyWithWarningOverride(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	repo := staticTestRepository(t, map[string]string{"sample.go": "package sample\nvar a = \"arrival marker\"\nvar b = \"arrival marker\"\nvar c = \"arrival marker\"\n"})
+	cfg, calls := staticLocalProvider(t)
+	args := []string{"review", "--repo", repo, "--base", "HEAD^", "--config", cfg, "--stop-before-ai-on", "warning"}
+	code, data, diagnostic := invokeStaticWorkflow(t, args...)
+	result := readStaticCombinedTest(t, data)
+	if code != 0 || calls.Load() != 1 || len(result.Static.Findings) != 2 || result.Static.Findings[0].Severity != "info" {
+		t.Fatalf("exit %d, HTTP %d, result %+v, diagnostic %q", code, calls.Load(), result, diagnostic)
+	}
+	writeStaticTestConfig(t, cwd, "severity.duplicate_string_literals = 'warning'\n")
+	code, data, diagnostic = invokeStaticWorkflow(t, args...)
+	result = readStaticCombinedTest(t, data)
+	if code != 10 || calls.Load() != 1 || result.AIReason != "stopped_before_ai" {
+		t.Fatalf("exit %d, HTTP %d, result %+v, diagnostic %q", code, calls.Load(), result, diagnostic)
+	}
+}

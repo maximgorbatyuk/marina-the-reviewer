@@ -184,6 +184,14 @@
       ],
       "type": "object"
     },
+    "reviewStatus": {
+      "enum": [
+        "complete",
+        "partial",
+        "failed",
+        "unknown"
+      ]
+    },
     "runId": {
       "type": "string"
     },

@@ -176,6 +176,7 @@ func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int
 		return
 	}
 	scope.style = m.collectCSharpStyle(node, scope.style, scope.aliases)
+	m.recordInitializerBranches(node, scope)
 	switch kind {
 	case "string_literal", "verbatim_string_literal", "raw_string_literal":
 		m.collectDuplicateLiteral(node)

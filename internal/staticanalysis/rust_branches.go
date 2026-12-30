@@ -481,3 +481,19 @@ func (c *rustBranchCollector) arm(node transit.Node, empty, conditional bool) br
 	arm.bodyShape = hex.EncodeToString(digest.Sum(nil))
 	return arm
 }
+
+func rustBranchRegion(ctx context.Context, source string, node transit.Node, scope rustMetricScope, budget *int) (treeMetricSite, bool) {
+	body, ok := node.ChildByFieldName("value")
+	if node.Kind() == "const_block" {
+		body, ok = node.ChildByFieldName("body")
+	}
+	if !ok {
+		return treeMetricSite{}, false
+	}
+	name := ""
+	if declared, exists := node.ChildByFieldName("name"); exists {
+		name = rustName(source, declared)
+	}
+	evidence := collectRustBranches(ctx, source, node, body, budget, scope.conditional)
+	return newBranchRegion(scope.owner, name, node.Kind(), scope.function, rustBranchSpan(body), evidence), true
+}

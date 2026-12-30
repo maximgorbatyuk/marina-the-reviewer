@@ -49,7 +49,7 @@ func TestBundleKeepsSharedGraphOutOfPlanStateAndArchiveWorks(t *testing.T) {
 	if err != nil || result.Status != "complete" {
 		t.Fatalf("run: %v %+v", err, result)
 	}
-	if err = bundle.SaveResult(result); err != nil {
+	if err = bundle.SaveResult(result, nil); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := bundle.ExportArchive(loaded, directory)

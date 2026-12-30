@@ -246,3 +246,27 @@ func javaPrimitiveExpression(ctx context.Context, node transit.Node, source []by
 	}
 	return false
 }
+
+func javaBranchRegion(ctx context.Context, input javaLexicalInput, node transit.Node, parent string, scope javaMetricScope) (treeMetricSite, bool) {
+	body, kind, name := node, node.Kind(), ""
+	switch {
+	case kind == "block" && (parent == "class_body" || parent == "enum_body_declarations"):
+	case kind == "static_initializer":
+	case kind == "argument_list" && parent == "enum_constant":
+	case kind == "variable_declarator" && (parent == "field_declaration" || parent == "constant_declaration"):
+		var ok bool
+		body, ok = node.ChildByFieldName("value")
+		if !ok {
+			return treeMetricSite{}, false
+		}
+		if field, ok := node.ChildByFieldName("name"); ok {
+			name = field.Text(input.data)
+		}
+	default:
+		return treeMetricSite{}, false
+	}
+	evidence := measureJavaFlow(ctx, body, transit.Node{}, input.data).branches
+	evidence.relocate(input.originalOffset)
+	span := branchSpan{input.originalOffset(body.StartByte()), input.originalOffset(body.EndByte())}
+	return newBranchRegion(scope.owner, name, kind, scope.enclosing, span, evidence), true
+}

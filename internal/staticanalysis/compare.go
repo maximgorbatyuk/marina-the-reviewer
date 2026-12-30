@@ -19,6 +19,7 @@ type textEdits struct {
 	used            []bool
 	changed         []textEdit
 	ambiguousBounds map[int]textLineBounds
+	reflowOrigins   map[int]int
 }
 
 type textEdit struct {
@@ -31,56 +32,148 @@ type textLineBounds struct {
 	trailing bool
 }
 
-func compareText(ctx context.Context, base *string, head string, policy Policy, language Language, hunks []review.Hunk) ([]Finding, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	if head == "" || base != nil && *base == head {
-		return nil, true, nil
-	}
-	after, complete, err := physicalTextLines(ctx, head)
-	if err != nil || !complete {
-		return nil, false, err
-	}
-	findings := textFinalNewlineFinding(base, head, after, policy.Rule(language, MissingFinalNewline))
-	edits := textEdits{after: after, matches: make([]int, len(after))}
-	for i := range edits.matches {
-		edits.matches[i] = newTextLine
-	}
-	if base != nil {
-		edits.before, complete, err = physicalTextLines(ctx, *base)
-		if err != nil || !complete {
-			return findings, false, err
-		}
-		edits.used = make([]bool, len(edits.before))
-		if !edits.align(ctx, hunks) {
-			return findings, false, ctx.Err()
-		}
-		edits.matchMovedLines(ctx)
-		for _, block := range edits.changed {
-			if err := ctx.Err(); err != nil {
-				return nil, false, err
-			}
-			edits.matchReplacements(block)
-		}
-	}
-	findings, complete = edits.lineFindings(ctx, policy, language, findings)
-	if ctx.Err() != nil {
-		return nil, false, ctx.Err()
-	}
-	findings, blanksComplete := edits.blankRunFindings(ctx, policy.Rule(language, MaxConsecutiveBlankLines), findings)
-	return findings, complete && blanksComplete, ctx.Err()
+type textComparison struct {
+	base  *string
+	head  string
+	hunks []review.Hunk
+	moves []textMove
 }
 
-func textFinalNewlineFinding(base *string, head string, lines []textLine, rule RuleSettings) []Finding {
-	if !rule.Enabled || !missingFinalNewline(head) || base != nil && missingFinalNewline(*base) {
-		return nil
+func compareText(
+	ctx context.Context, policy Policy, language Language, comparison textComparison,
+) ([]Finding, textLimits, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
-	column := lines[len(lines)-1].width + 1
-	return []Finding{{
-		RuleID: MissingFinalNewline, Severity: rule.Severity,
-		Range: textLineRange(len(lines), column, column), Message: "File is missing a final newline",
-	}}
+	if comparison.head == "" || comparison.base != nil && *comparison.base == comparison.head {
+		return nil, nil, nil
+	}
+	after, complete, err := physicalTextLines(ctx, comparison.head)
+	if err != nil {
+		return nil, nil, err
+	}
+	findings := textFinalNewlineFinding(
+		comparison.base, comparison.head, after, policy.Rule(language, MissingFinalNewline),
+	)
+	if !complete {
+		return findings, unalignedTextLimits(), ctx.Err()
+	}
+	edits := textEdits{after: after, matches: make([]int, len(after))}
+	matchGoReflows := language == Go && policy.Rule(language, MaxLineLength).Enabled
+	if !edits.prepare(ctx, comparison.base, comparison.hunks, comparison.moves, matchGoReflows) {
+		return findings, unalignedTextLimits(), ctx.Err()
+	}
+	findings, limits := edits.lineFindings(ctx, policy, language, findings)
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	findings, blanksComplete := edits.blankRunFindings(ctx, policy.Rule(language, MaxConsecutiveBlankLines), findings)
+	if !blanksComplete {
+		limits[MaxConsecutiveBlankLines] = limitedTextComparison
+	}
+	return findings, limits, ctx.Err()
+}
+
+type textMove struct {
+	head      Range
+	before    []textLine
+	uncertain bool
+}
+
+func (edits *textEdits) matchCrossFileMoves(ctx context.Context, moves []textMove) {
+	for _, move := range moves {
+		if ctx.Err() != nil {
+			return
+		}
+		start, end := textRangeLines(move.head, len(edits.after))
+		if start >= end {
+			continue
+		}
+		if move.uncertain {
+			for i := start; i < end; i++ {
+				if edits.matches[i] == newTextLine {
+					edits.matches[i] = ambiguousTextLine
+				}
+			}
+			continue
+		}
+		edits.matchMovedRegion(ctx, start, end, move.before)
+	}
+}
+
+func (edits *textEdits) matchMovedRegion(ctx context.Context, start, end int, before []textLine) {
+	normalized := func(lines []textLine) []textLine {
+		normalizedLines := slices.Clone(lines)
+		for i := range normalizedLines {
+			normalizedLines[i].value = strings.Trim(normalizedLines[i].value, " \t")
+		}
+		return normalizedLines
+	}
+	fragment := textEdits{
+		before: normalized(before), after: normalized(edits.after[start:end]),
+		matches: make([]int, end-start), used: make([]bool, len(before)),
+	}
+	for i := range fragment.matches {
+		fragment.matches[i] = newTextLine
+	}
+	if len(fragment.before) == len(fragment.after) {
+		for i, line := range fragment.after {
+			if line.value == fragment.before[i].value {
+				fragment.match(i, i)
+			}
+		}
+	}
+	fragment.matchMovedLines(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	fragment.matchMovedReplacements(ctx)
+	// Keep imported blank runs separate from the original file and other moves.
+	edits.before = append(edits.before, textLine{width: 1})
+	edits.used = append(edits.used, true)
+	offset := len(edits.before)
+	edits.before = append(edits.before, before...)
+	for range before {
+		edits.used = append(edits.used, true)
+	}
+	for i, old := range fragment.matches {
+		if old >= 0 && edits.matches[start+i] == newTextLine {
+			edits.matches[start+i] = offset + old
+		}
+	}
+}
+
+func (edits *textEdits) matchMovedReplacements(ctx context.Context) {
+	for i, matched := range edits.matches {
+		if ctx.Err() != nil {
+			return
+		}
+		if matched != newTextLine {
+			continue
+		}
+		previous, next := -1, len(edits.before)
+		if i > 0 {
+			previous = edits.matches[i-1]
+			if previous < 0 {
+				continue
+			}
+		}
+		if i+1 < len(edits.matches) {
+			next = edits.matches[i+1]
+		}
+		// The surrounding matches must leave exactly one unused source line.
+		if next == previous+2 && !edits.used[previous+1] {
+			edits.match(previous+1, i)
+		}
+	}
+}
+
+func textRangeLines(span Range, size int) (int, int) {
+	end := span.EndLine
+	if span.EndColumn == 1 && span.EndLine > span.StartLine {
+		end--
+	}
+	return max(0, span.StartLine-1), min(size, end)
 }
 
 func (edits *textEdits) match(before, after int) {
@@ -301,96 +394,6 @@ func (edits *textEdits) matchReplacements(block textEdit) {
 		edits.matches[i] = ambiguousTextLine
 		edits.ambiguousBounds[i] = bounds
 	}
-}
-
-func (edits *textEdits) lineFindings(ctx context.Context, policy Policy, language Language, findings []Finding) ([]Finding, bool) {
-	maxLength := policy.Rule(language, MaxLineLength)
-	trailing := policy.Rule(language, TrailingWhitespace)
-	complete := true
-	for index, line := range edits.after {
-		if ctx.Err() != nil {
-			return findings, false
-		}
-		long := maxLength.Enabled && line.width > maxLength.Threshold
-		spaces := trailing.Enabled && line.trailing != 0
-		if !long && !spaces {
-			continue
-		}
-		matched := edits.matches[index]
-		if matched == ambiguousTextLine {
-			bounds, known := edits.ambiguousBounds[index]
-			if long && (!known || line.width <= bounds.maxWidth) {
-				long, complete = false, false
-			}
-			if spaces && (!known || bounds.trailing) {
-				spaces, complete = false, false
-			}
-		}
-		var previousWidth *int
-		if matched >= 0 {
-			old := edits.before[matched]
-			previousWidth = &old.width
-			long = long && line.width > old.width
-			spaces = spaces && old.trailing == 0
-		}
-		if long {
-			if len(findings) == maxAnalyzerFindingsPerFile {
-				return findings, false
-			}
-			pos := textLineRange(index+1, maxLength.Threshold+1, line.width+1)
-			findings = append(findings, measuredFinding(MaxLineLength, maxLength, pos, "Line exceeds the maximum length", line.width, previousWidth))
-		}
-		if spaces {
-			if len(findings) == maxAnalyzerFindingsPerFile {
-				return findings, false
-			}
-			pos := textLineRange(index+1, line.width-line.trailing+1, line.width+1)
-			findings = append(findings, Finding{
-				RuleID: TrailingWhitespace, Severity: trailing.Severity, Range: pos, Message: "Line ends with spaces or tabs",
-			})
-		}
-	}
-	return findings, complete
-}
-
-func (edits *textEdits) blankRunFindings(ctx context.Context, rule RuleSettings, findings []Finding) ([]Finding, bool) {
-	if !rule.Enabled {
-		return findings, true
-	}
-	baseRuns := edits.baseBlankRuns(ctx)
-	headRuns, claims := edits.headBlankRuns(ctx, baseRuns)
-	complete := true
-	for _, run := range headRuns {
-		if ctx.Err() != nil {
-			return findings, false
-		}
-		length := run.end - run.start
-		if length <= rule.Threshold {
-			continue
-		}
-		previous, disputed, ambiguous := edits.previousBlankRun(baseRuns, run, claims)
-		if previous >= length {
-			continue
-		}
-		if ambiguous || disputed >= length {
-			complete = false
-			continue
-		}
-		if len(findings) == maxAnalyzerFindingsPerFile {
-			return findings, false
-		}
-		var measuredBase *int
-		if previous > 0 && previous >= disputed {
-			measuredBase = &previous
-		}
-		pos := Range{
-			StartLine: run.start + rule.Threshold + 1, StartColumn: 1,
-			EndLine: run.end, EndColumn: edits.after[run.end-1].width + 1,
-		}
-		findings = append(findings, measuredFinding(MaxConsecutiveBlankLines, rule, pos,
-			"Blank line run exceeds the maximum length", length, measuredBase))
-	}
-	return findings, complete
 }
 
 type textBlankRun struct {

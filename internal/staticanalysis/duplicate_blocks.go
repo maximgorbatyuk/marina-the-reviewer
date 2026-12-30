@@ -4,24 +4,26 @@ import (
 	"cmp"
 	"slices"
 	"sort"
+
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
 const (
-	duplicateSeedTokens     = 8
+	// A fixed window bounds the number of shorter seeds even for large line minimums.
+	duplicateSeedTokens     = 16
 	maxDuplicateSeedHits    = 8
+	maxDuplicateSeedWork    = maxDuplicateComparisons / 64
 	maxDuplicateBlockGroups = 8192
 	maxDuplicateAlignments  = 1 << 16
 )
 
 type duplicateSeed struct {
-	file  *duplicateFile
-	start int
+	file     *duplicateFile
+	start    int
+	required int
 }
 
-type duplicateSeedList struct {
-	hits    []duplicateSeed
-	limited bool
-}
+type duplicateSeeds map[duplicateKey][]duplicateSeed
 
 type duplicateBlockRegion struct {
 	start, end int
@@ -45,7 +47,7 @@ type duplicateBlockIndex struct {
 	methods           map[*duplicateFile][]duplicateMethodRange
 	groups            []*duplicateGroup
 	byKey             map[duplicateKey][]*duplicateGroup
-	seen              map[duplicateBlockAlignment]int
+	seen              map[duplicateBlockAlignment]duplicateBlockRegion
 	spans             map[duplicateBlockSpan]bool
 	limited           bool
 }
@@ -56,91 +58,20 @@ type duplicateBlockSpan struct {
 	start, end int
 }
 
-func duplicateBlocks(before, after []*duplicateFile, powers []uint64, methods map[*duplicateFile][]duplicateOccurrence, minimum int, budget *duplicateBudget) ([]*duplicateGroup, bool) {
+func duplicateBlocks(
+	files [2][]*duplicateFile, powers []uint64, methods map[*duplicateFile][]duplicateOccurrence,
+	minimum int, budget *duplicateBudget,
+) ([]*duplicateGroup, bool) {
 	index := duplicateBlockIndex{
-		powers: powers, budget: budget, minimum: minimum, seedSize: min(duplicateSeedTokens, minimum),
-		regions: map[*duplicateFile][]duplicateBlockRegion{}, methods: duplicateMethodRanges(methods), byKey: map[duplicateKey][]*duplicateGroup{},
-		seen: map[duplicateBlockAlignment]int{}, spans: map[duplicateBlockSpan]bool{},
+		powers: powers, budget: budget, minimum: minimum, seedSize: duplicateSeedTokens,
+		regions: map[*duplicateFile][]duplicateBlockRegion{},
+		methods: duplicateMethodRanges(methods), byKey: map[duplicateKey][]*duplicateGroup{},
+		seen: map[duplicateBlockAlignment]duplicateBlockRegion{}, spans: map[duplicateBlockSpan]bool{},
 	}
-	base := index.scan(before, false)
-	index.scan(after, true)
+	base := index.scan(files[review.Base], review.Base)
+	index.compareHead(index.scan(files[review.Head], review.Head))
 	index.indexBase(base)
 	return index.groups, index.limited || budget.left < 0
-}
-
-func (index *duplicateBlockIndex) scan(files []*duplicateFile, head bool) map[duplicateKey]duplicateSeedList {
-	seeds := map[duplicateKey]duplicateSeedList{}
-	for _, file := range files {
-		if !index.budget.take() {
-			return seeds
-		}
-		regions := file.duplicateRegions()
-		index.regions[file] = regions
-		for _, region := range regions {
-			if !index.scanRegion(seeds, file, region, head) {
-				return seeds
-			}
-		}
-	}
-	return seeds
-}
-
-func (index *duplicateBlockIndex) scanRegion(seeds map[duplicateKey]duplicateSeedList, file *duplicateFile, region duplicateBlockRegion, head bool) bool {
-	for start := region.start; start < region.end; start++ {
-		if !index.budget.take() {
-			return false
-		}
-		seed := duplicateSeed{file, start}
-		end := min(start+index.seedSize, region.end)
-		if end-start == index.seedSize && !index.addSeed(seeds, seed, region, index.seedSize, head) {
-			return false
-		}
-		// A multiline token can meet the line minimum before the usual window fills.
-		if end-start < index.seedSize || file.tokens[end-1].lastLine-file.tokens[start].line+1 >= index.minimum {
-			if !index.scanShortSeeds(seeds, seed, region, head) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func (index *duplicateBlockIndex) scanShortSeeds(seeds map[duplicateKey]duplicateSeedList, seed duplicateSeed, region duplicateBlockRegion, head bool) bool {
-	if !duplicateBlockStart(seed, region, 0) {
-		return true
-	}
-	for size := 1; size < index.seedSize && seed.start+size <= region.end; size++ {
-		if duplicateBlockEnd(seed, region, size) && seed.file.blockLines(seed.start, seed.start+size) >= index.minimum {
-			if !index.addSeed(seeds, seed, region, size, head) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func (index *duplicateBlockIndex) addSeed(seeds map[duplicateKey]duplicateSeedList, seed duplicateSeed, region duplicateBlockRegion, size int, head bool) bool {
-	key := seed.file.key(seed.start, seed.start+size, index.powers)
-	list := seeds[key]
-	if head {
-		for _, earlier := range list.hits {
-			if !index.budget.take() || len(index.groups) >= maxDuplicateBlockGroups {
-				index.limited = true
-				return false
-			}
-			index.compare(earlier, seed, region, size)
-		}
-	}
-	if len(list.hits) < maxDuplicateSeedHits {
-		list.hits = append(list.hits, seed)
-	} else {
-		list.limited = true
-		index.limited = true
-		// Keep early representatives and the most recent candidate.
-		list.hits[len(list.hits)-1] = seed
-	}
-	seeds[key] = list
-	return true
 }
 
 func (file *duplicateFile) duplicateRegions() []duplicateBlockRegion {
@@ -189,56 +120,83 @@ func (index *duplicateBlockIndex) containing(seed duplicateSeed) duplicateBlockR
 
 func (index *duplicateBlockIndex) compare(left, right duplicateSeed, rightRegion duplicateBlockRegion, seedSize int) {
 	alignment := duplicateBlockAlignment{left.file, right.file, right.start - left.start}
-	limit := index.seen[alignment]
-	if limit > right.start {
-		return
-	}
-	sameFile := left.file == right.file
-	if sameFile && right.start-left.start < seedSize {
+	prior := index.seen[alignment]
+	if prior.start <= right.start && right.start < prior.end {
 		return
 	}
 	leftRegion := index.containing(left)
-	low, high := 0, 0
-	for high = 0; high < seedSize; high++ {
+	match := index.matchingTokens(left, right, leftRegion, rightRegion, seedSize)
+	if match.end == 0 || index.budget.left < 0 {
+		return
+	}
+	if prior.end != 0 || len(index.seen) < maxDuplicateAlignments {
+		index.seen[alignment] = duplicateBlockRegion{right.start + match.start, right.start + match.end}
+	} else {
+		index.limited = true
+	}
+	match = trimDuplicateMatch(left, right, leftRegion, rightRegion, match)
+	if match.start < match.end {
+		a := left.file.blockOccurrence(left.start+match.start, left.start+match.end)
+		b := right.file.blockOccurrence(right.start+match.start, right.start+match.end)
+		index.recordBlockPair(a, b)
+	}
+}
+
+func (index *duplicateBlockIndex) matchingTokens(
+	left, right duplicateSeed, leftRegion, rightRegion duplicateBlockRegion, seedSize int,
+) duplicateBlockRegion {
+	sameFile := left.file == right.file
+	distance := right.start - left.start
+	if sameFile && distance < seedSize {
+		return duplicateBlockRegion{}
+	}
+	high := 0
+	for ; high < seedSize; high++ {
 		if !index.sameToken(left, right, high) {
-			return
+			return duplicateBlockRegion{}
 		}
 	}
 	maximum := min(leftRegion.end-left.start, rightRegion.end-right.start)
 	if sameFile {
-		maximum = min(maximum, right.start-left.start)
+		maximum = min(maximum, distance)
 	}
 	for high < maximum && index.sameToken(left, right, high) {
 		high++
 	}
 	minimum := max(leftRegion.start-left.start, rightRegion.start-right.start)
 	if sameFile {
-		minimum = max(minimum, high-(right.start-left.start))
+		minimum = max(minimum, high-distance)
 	}
+	low := 0
 	for low > minimum && index.sameToken(left, right, low-1) {
 		low--
 	}
-	if limit != 0 || len(index.seen) < maxDuplicateAlignments {
-		index.seen[alignment] = right.start + high
-	} else {
-		index.limited = true
+	return duplicateBlockRegion{low, high}
+}
+
+func trimDuplicateMatch(
+	left, right duplicateSeed, leftRegion, rightRegion, match duplicateBlockRegion,
+) duplicateBlockRegion {
+	for match.start < match.end &&
+		(!duplicateBlockStart(left, leftRegion, match.start) || !duplicateBlockStart(right, rightRegion, match.start)) {
+		match.start++
 	}
-	for low < high && (!duplicateBlockStart(left, leftRegion, low) || !duplicateBlockStart(right, rightRegion, low)) {
-		low++
+	for match.end > match.start &&
+		(!duplicateBlockEnd(left, leftRegion, match.end) || !duplicateBlockEnd(right, rightRegion, match.end)) {
+		match.end--
 	}
-	for high > low && (!duplicateBlockEnd(left, leftRegion, high) || !duplicateBlockEnd(right, rightRegion, high)) {
-		high--
-	}
-	if low == high {
-		return
-	}
-	a := left.file.blockOccurrence(left.start+low, left.start+high)
-	b := right.file.blockOccurrence(right.start+low, right.start+high)
+	return match
+}
+
+func (index *duplicateBlockIndex) recordBlockPair(a, b duplicateOccurrence) {
 	if a.lines < index.minimum || b.lines < index.minimum || index.duplicateMethodPair(a, b) {
 		return
 	}
 	key := a.file.key(a.start, a.end, index.powers)
 	group := duplicateTokenGroup(index.byKey[key], a, index.budget)
+	if index.budget.left < 0 {
+		return
+	}
 	if group == nil {
 		group = &duplicateGroup{}
 		index.byKey[key] = append(index.byKey[key], group)
@@ -282,6 +240,17 @@ func (file *duplicateFile) blockLines(start, end int) int {
 	a, _ := slices.BinarySearch(file.significant, first.line)
 	b, _ := slices.BinarySearch(file.significant, last.lastLine+1)
 	return b - a
+}
+
+func (file *duplicateFile) minimumBlockSize(start, end, minimum int) int {
+	line, _ := slices.BinarySearch(file.significant, file.tokens[start].line)
+	target := file.significant[line+minimum-1]
+	last := start + sort.Search(end-start, func(i int) bool { return file.tokens[start+i].lastLine >= target })
+	boundary, _ := slices.BinarySearch(file.statementEnds, last+1)
+	if boundary < len(file.statementEnds) {
+		end = min(end, file.statementEnds[boundary])
+	}
+	return end - start
 }
 
 func (file *duplicateFile) blockBinding(start, end int) string {
@@ -331,7 +300,7 @@ func duplicateMethodRanges(sources map[*duplicateFile][]duplicateOccurrence) map
 	return result
 }
 
-func (index *duplicateBlockIndex) indexBase(seeds map[duplicateKey]duplicateSeedList) {
+func (index *duplicateBlockIndex) indexBase(seeds duplicateSeeds) {
 	// Longest matches own overlapping occurrences before shorter matches are reported.
 	slices.SortStableFunc(index.groups, func(a, b *duplicateGroup) int {
 		return cmp.Compare(b.after[0].end-b.after[0].start, a.after[0].end-a.after[0].start)
@@ -345,51 +314,69 @@ func (index *duplicateBlockIndex) indexBase(seeds map[duplicateKey]duplicateSeed
 		example := group.after[0]
 		seedSize := min(index.seedSize, example.end-example.start)
 		key := example.file.key(example.start, example.start+seedSize, index.powers)
-		list := seeds[key]
-		if list.limited {
-			index.limited = true
-			continue
+		if !index.collectBase(group, seeds[key]) {
+			break
 		}
-		for _, seed := range list.hits {
-			end := seed.start + example.end - example.start
-			region := index.containing(seed)
-			if end > region.end || !duplicateBlockStart(seed, region, 0) || !duplicateBlockEnd(seed, region, end-seed.start) {
-				continue
-			}
-			prior := seed.file.blockOccurrence(seed.start, end)
-			if prior.lines >= index.minimum && duplicateEqual(example, prior, index.budget) {
-				group.before = append(group.before, prior)
-			}
-		}
-		slices.SortStableFunc(group.after, func(a, b duplicateOccurrence) int {
-			if file := cmp.Compare(a.file.source.path, b.file.source.path); file != 0 {
-				return file
-			}
-			return cmp.Compare(a.start, b.start)
-		})
-		available := group.after[:0]
-		var previous duplicateOccurrence
-		for _, current := range group.after {
-			if (previous.file != current.file || previous.end <= current.start) && !index.blockClaimed(claimed, current) {
-				available = append(available, current)
-				previous = current
-			}
-		}
-		group.after = available
-		if len(available) < 2 {
+		group.after = index.unclaimedBlockCopies(group.after, claimed)
+		if len(group.after) < 2 {
 			continue
 		}
 		accepted = append(accepted, group)
-		for _, occurrence := range available {
+		for _, occurrence := range group.after {
 			claimed[occurrence.file] = append(claimed[occurrence.file], duplicateBlockRegion{occurrence.start, occurrence.end})
 		}
 	}
 	index.groups = accepted
 }
 
-func (index *duplicateBlockIndex) blockClaimed(claimed map[*duplicateFile][]duplicateBlockRegion, occurrence duplicateOccurrence) bool {
-	for _, span := range claimed[occurrence.file] {
-		if !index.budget.take() || (occurrence.start < span.end && occurrence.end > span.start) {
+func (index *duplicateBlockIndex) unclaimedBlockCopies(
+	copies []duplicateOccurrence, claimed map[*duplicateFile][]duplicateBlockRegion,
+) []duplicateOccurrence {
+	slices.SortStableFunc(copies, func(a, b duplicateOccurrence) int {
+		return cmp.Or(cmp.Compare(a.file.source.path, b.file.source.path), cmp.Compare(a.start, b.start))
+	})
+	available := copies[:0]
+	var previous duplicateOccurrence
+	for _, current := range copies {
+		if (previous.file != current.file || previous.end <= current.start) &&
+			!current.overlapsClaimedBlock(claimed[current.file], index.budget) {
+			available = append(available, current)
+			previous = current
+		}
+	}
+	return available
+}
+
+func (index *duplicateBlockIndex) collectBase(group *duplicateGroup, hits []duplicateSeed) bool {
+	example := group.after[0]
+	size := example.end - example.start
+	key := example.file.key(example.start, example.end, index.powers)
+	for _, seed := range hits {
+		if !index.budget.take() {
+			return false
+		}
+		end := seed.start + size
+		region := index.containing(seed)
+		if end > region.end || seed.file.key(seed.start, end, index.powers) != key ||
+			!duplicateBlockStart(seed, region, 0) || !duplicateBlockEnd(seed, region, size) {
+			continue
+		}
+		prior := seed.file.blockOccurrence(seed.start, end)
+		if prior.lines >= index.minimum && duplicateEqual(example, prior, index.budget) {
+			group.before = append(group.before, prior)
+		}
+		if index.budget.left < 0 || index.budget.ctx.Err() != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (occurrence duplicateOccurrence) overlapsClaimedBlock(
+	regions []duplicateBlockRegion, budget *duplicateBudget,
+) bool {
+	for _, region := range regions {
+		if !budget.take() || (occurrence.start < region.end && occurrence.end > region.start) {
 			return true
 		}
 	}

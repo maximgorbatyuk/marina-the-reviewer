@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -31,14 +30,15 @@ type duplicateToken struct {
 }
 
 type duplicateFile struct {
-	source      analyzedSource
-	tokens      []duplicateToken
-	lines       []int
-	significant []int
-	prefix      []uint64
-	project     []symbolLineBand
-	callables   []duplicateCallable
-	owners      []int
+	source        analyzedSource
+	tokens        []duplicateToken
+	lines         []int
+	significant   []int
+	statementEnds []int
+	prefix        []uint64
+	project       []symbolLineBand
+	callables     []duplicateCallable
+	literalOnly   bool
 }
 
 type duplicateOccurrence struct {
@@ -75,185 +75,11 @@ func duplicatesEnabled(policy Policy, language Language) bool {
 	return slices.ContainsFunc(duplicateRuleIDs(), func(id RuleID) bool { return policy.Rule(language, id).Enabled })
 }
 
-func compareDuplicates(ctx context.Context, language Language, policy Policy, base, head []analyzedSource, gaps [2][]string, changedBase map[string]bool, results map[string]structuralFileResult) {
-	before, baseLimited, baseLiteral := duplicateFiles(ctx, language, base)
-	after, headLimited, headLiteral := duplicateFiles(ctx, language, head)
-	limits := map[RuleID]string{}
-	for _, id := range duplicateRuleIDs() {
-		if len(gaps[0])+len(gaps[1]) != 0 || baseLimited || headLimited {
-			limits[id] = "duplicate_context_incomplete"
-		}
-	}
-	powers := duplicatePowers()
-	budget := duplicateBudget{ctx: ctx, left: maxDuplicateComparisons}
-	lineage := pairDuplicateCallables(ctx, before, after, changedBase, powers)
-	methods := policy.Rule(language, DuplicateMethods)
-	var methodBodies map[*duplicateFile][]duplicateOccurrence
-	if methods.Enabled {
-		groups, bodies, incomplete := duplicateMethods(language, before, after, powers, &budget)
-		methodBodies = bodies
-		reportDuplicateGroups(ctx, DuplicateMethods, methods, groups, lineage, results)
-		if incomplete {
-			limits[DuplicateMethods] = "duplicate_method_shape_unverified"
-		}
-		if budget.left < 0 {
-			limits[DuplicateMethods] = duplicateLimit
-		}
-	}
-	blocks := policy.Rule(language, DuplicateCodeBlocks)
-	if blocks.Enabled && ctx.Err() == nil {
-		budget.left = maxDuplicateComparisons
-		groups, limited := duplicateBlocks(before, after, powers, methodBodies, blocks.Threshold, &budget)
-		reportDuplicateGroups(ctx, DuplicateCodeBlocks, blocks, groups, lineage, results)
-		if limited {
-			limits[DuplicateCodeBlocks] = duplicateLimit
-		}
-	}
-	literals := policy.Rule(language, DuplicateStringLiterals)
-	if literals.Enabled && ctx.Err() == nil {
-		groups := duplicateStrings(ctx, before, after)
-		reportDuplicateGroups(ctx, DuplicateStringLiterals, literals, groups, lineage, results)
-		if reason := firstDuplicateReason(baseLiteral, headLiteral); reason != "" {
-			limits[DuplicateStringLiterals] = reason
-		}
-	}
-	for path, result := range results {
-		for _, id := range duplicateRuleIDs() {
-			if policy.Rule(language, id).Enabled {
-				if id != DuplicateMethods && lineage.budget.left < 0 {
-					limits[id] = duplicateLimit
-				}
-				result.limitRule(id, limits[id])
-			}
-		}
-		results[path] = result
-	}
-}
-
 func firstDuplicateReason(a, b string) string {
 	if a != "" {
 		return a
 	}
 	return b
-}
-
-func duplicateFiles(ctx context.Context, language Language, sources []analyzedSource) ([]*duplicateFile, bool, string) {
-	var files []*duplicateFile
-	remaining, incomplete, literalReason := maxDuplicateTokens, false, ""
-	for _, source := range sources {
-		if ctx.Err() != nil {
-			break
-		}
-		if source.language != language {
-			continue
-		}
-		metrics := source.metrics
-		if !metrics.complete || metrics.duplicateTokenLimited || len(metrics.duplicateTokens) > remaining {
-			incomplete = true
-			continue
-		}
-		file := newDuplicateFile(ctx, source)
-		if file == nil {
-			incomplete = true
-			continue
-		}
-		file.indexDuplicateCallables(ctx)
-		literalReason = firstDuplicateReason(literalReason, metrics.duplicateLiteralReason)
-		files = append(files, file)
-		remaining -= len(file.tokens)
-	}
-	return files, incomplete, literalReason
-}
-
-func newDuplicateFile(ctx context.Context, source analyzedSource) *duplicateFile {
-	metrics := source.metrics
-	file := &duplicateFile{
-		source: source, lines: []int{0}, tokens: make([]duplicateToken, 0, len(metrics.duplicateTokens)),
-		prefix: make([]uint64, 1, len(metrics.duplicateTokens)+1),
-	}
-	content := metrics.duplicateContent
-	for offset := 0; offset < len(content); {
-		next := strings.IndexByte(content[offset:], '\n')
-		if next < 0 {
-			break
-		}
-		offset += next + 1
-		file.lines = append(file.lines, offset)
-	}
-	line, previousLine, previousEnd := 0, 0, 0
-	for _, token := range metrics.duplicateTokens {
-		if ctx.Err() != nil || token.start < previousEnd || token.end <= token.start || token.end > len(content) {
-			return nil
-		}
-		for line+1 < len(file.lines) && file.lines[line+1] <= token.start {
-			line++
-		}
-		value := token.spelling
-		if value == "" {
-			value = content[token.start:token.end]
-		}
-		finalLine := line
-		for finalLine+1 < len(file.lines) && file.lines[finalLine+1] <= token.end-1 {
-			finalLine++
-		}
-		for row := max(line, previousLine); row <= finalLine; row++ {
-			start, end := max(token.start, file.lines[row]), token.end
-			if row+1 < len(file.lines) {
-				end = min(end, file.lines[row+1])
-			}
-			if strings.TrimSpace(content[start:end]) != "" {
-				file.significant = append(file.significant, row+1)
-				previousLine = row + 1
-			}
-		}
-		endStatement := metrics.duplicateBoundaries[token.start]
-		file.tokens = append(file.tokens, duplicateToken{token, value, endStatement, line + 1, finalLine + 1})
-		hash := duplicateHash(value, endStatement)
-		file.prefix = append(file.prefix, file.prefix[len(file.prefix)-1]*duplicateHashFactor+hash)
-		line, previousEnd = finalLine, token.end
-	}
-	if source.predecessor != "" {
-		file.project = symbolLineMap(ctx, source.hunks, false)
-	}
-	return file
-}
-
-func duplicateHash(value string, boundary bool) uint64 {
-	hash := uint64(14695981039346656037)
-	for i := range len(value) {
-		hash = (hash ^ uint64(value[i])) * duplicateHashFactor
-	}
-	if boundary {
-		hash *= duplicateHashFactor
-	}
-	return hash
-}
-
-func duplicatePowers() []uint64 {
-	powers := make([]uint64, maxDuplicateTokensPerFile+1)
-	powers[0] = 1
-	for i := 1; i < len(powers); i++ {
-		powers[i] = powers[i-1] * duplicateHashFactor
-	}
-	return powers
-}
-
-func (file *duplicateFile) key(start, end int, powers []uint64) duplicateKey {
-	return duplicateKey{hash: file.prefix[end] - file.prefix[start]*powers[end-start], tokens: end - start}
-}
-
-func (file *duplicateFile) tokenSpan(span branchSpan) (start, end int) {
-	start = sort.Search(len(file.tokens), func(i int) bool { return file.tokens[i].start >= span.start })
-	end = sort.Search(len(file.tokens), func(i int) bool { return file.tokens[i].end > span.end })
-	return start, end
-}
-
-func (file *duplicateFile) position(span branchSpan) Range {
-	content := file.source.metrics.duplicateContent
-	start := sort.Search(len(file.lines), func(i int) bool { return file.lines[i] > span.start }) - 1
-	end := sort.Search(len(file.lines), func(i int) bool { return file.lines[i] > span.end }) - 1
-	return Range{StartLine: start + 1, StartColumn: 1 + utf8.RuneCountInString(content[file.lines[start]:span.start]),
-		EndLine: end + 1, EndColumn: 1 + utf8.RuneCountInString(content[file.lines[end]:span.end])}
 }
 
 func duplicateTokensEqual(a, b duplicateToken) bool {
@@ -265,7 +91,7 @@ func duplicateEqual(a, b duplicateOccurrence, budget *duplicateBudget) bool {
 		return false
 	}
 	for i := range a.end - a.start {
-		if !budget.take() || !duplicateTokensEqual(a.file.tokens[a.start+i], b.file.tokens[b.start+i]) {
+		if !budget.take() || !duplicateTokensEqual(a.file.tokenLexeme(a.start+i), b.file.tokenLexeme(b.start+i)) {
 			return false
 		}
 	}
@@ -347,7 +173,7 @@ func duplicateTokenGroup(groups []*duplicateGroup, occurrence duplicateOccurrenc
 	return nil
 }
 
-func duplicateStrings(ctx context.Context, before, after []*duplicateFile) []*duplicateGroup {
+func duplicateStrings(ctx context.Context, before, after []*duplicateFile, minLength int) []*duplicateGroup {
 	index := map[string]*duplicateGroup{}
 	var groups []*duplicateGroup
 	for side, files := range [2][]*duplicateFile{before, after} {
@@ -357,7 +183,8 @@ func duplicateStrings(ctx context.Context, before, after []*duplicateFile) []*du
 				if ctx.Err() != nil {
 					return groups
 				}
-				if literal.value == "" || !literal.span.valid() || literal.span.end > len(content) {
+				if literal.value == "" || !literal.span.valid() || literal.span.end > len(content) ||
+					minLength > 0 && duplicateStringLength(file.source.language, literal.value) < minLength {
 					continue
 				}
 				start, end := file.tokenSpan(literal.span)
@@ -386,11 +213,18 @@ func duplicateStrings(ctx context.Context, before, after []*duplicateFile) []*du
 	return groups
 }
 
+func duplicateStringLength(language Language, value string) int {
+	if language == JavaScript || language == TypeScript {
+		return webDuplicateStringLength(value)
+	}
+	return utf8.RuneCountInString(value)
+}
+
 func (file *duplicateFile) literalStatementBinding(start int) string {
 	const maxStatementTokens, maxStatementBytes = 32, 1024
 	first, size := start, 0
 	for first > 0 {
-		previous := file.tokens[first-1]
+		previous := file.tokenLexeme(first - 1)
 		if previous.endStatement || previous.value == ";" || previous.value == "{" || previous.value == "}" {
 			break
 		}
@@ -402,7 +236,8 @@ func (file *duplicateFile) literalStatementBinding(start int) string {
 	}
 	var binding strings.Builder
 	// Include the declarator so a different declaration cannot consume an old occurrence.
-	for _, token := range file.tokens[first:start] {
+	for i := first; i < start; i++ {
+		token := file.tokenLexeme(i)
 		fmt.Fprintf(&binding, "%d:%s", len(token.value), token.value)
 	}
 	return binding.String()
@@ -412,15 +247,18 @@ func (file *duplicateFile) literalBinding(start, end int) string {
 	// Nearby same-line tokens distinguish a replaced occurrence from one on an unchanged row.
 	var binding strings.Builder
 	if start < end {
+		first, last := file.literalToken(start), file.literalToken(end-1)
 		for i := max(0, start-3); i < start; i++ {
-			if file.tokens[i].line == file.tokens[start].line {
-				fmt.Fprintf(&binding, "%d:%s", len(file.tokens[i].value), file.tokens[i].value)
+			token := file.literalToken(i)
+			if token.line == first.line {
+				fmt.Fprintf(&binding, "%d:%s", len(token.value), token.value)
 			}
 		}
 		binding.WriteByte(0)
-		for i := end; i < min(end+2, len(file.tokens)); i++ {
-			if file.tokens[i].line == file.tokens[end-1].lastLine {
-				fmt.Fprintf(&binding, "%d:%s", len(file.tokens[i].value), file.tokens[i].value)
+		for i := end; i < min(end+2, file.tokenCount()); i++ {
+			token := file.literalToken(i)
+			if token.line == last.lastLine {
+				fmt.Fprintf(&binding, "%d:%s", len(token.value), token.value)
 			}
 		}
 	}

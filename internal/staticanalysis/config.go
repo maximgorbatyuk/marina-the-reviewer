@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
+	toml "github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 	"golang.org/x/sys/unix"
 )
@@ -105,10 +105,19 @@ func parsePolicy(data []byte) (Policy, error) {
 			delete(fields, key)
 		}
 	}
+	minimum, problem := readDuplicateStringLength(fields, nil)
+	if problem != nil {
+		return Policy{}, policyProblem(data, problem)
+	}
 	if problem := applyRuleFields(base, fields, nil); problem != nil {
 		return Policy{}, policyProblem(data, problem)
 	}
 	policy := policyFromRules(base)
+	if minimum != nil {
+		for language := range policy.MinDuplicateStringLength {
+			policy.MinDuplicateStringLength[language] = *minimum
+		}
+	}
 	if problem := applyStyleOptions(&policy, options); problem != nil {
 		return Policy{}, policyProblem(data, problem)
 	}
@@ -144,11 +153,33 @@ func applyLanguageFields(policy *Policy, value any) *configProblem {
 			policy.setAllowedMagicNumbers(language, numbers)
 			delete(fields, "allowed_magic_numbers")
 		}
+		minimum, problem := readDuplicateStringLength(fields, scope)
+		if problem != nil {
+			return problem
+		}
+		if minimum != nil {
+			policy.MinDuplicateStringLength[language] = *minimum
+		}
 		if problem := applyRuleFields(policy.Rules[language], fields, scope); problem != nil {
 			return problem
 		}
 	}
 	return nil
+}
+
+func readDuplicateStringLength(fields map[string]any, scope []string) (*int, *configProblem) {
+	const key = "min_duplicate_string_length"
+	value, exists := fields[key]
+	if !exists {
+		return nil, nil
+	}
+	delete(fields, key)
+	length, ok := value.(int64)
+	if !ok || length < 0 || length > maximumRuleThreshold {
+		return nil, &configProblem{slices.Concat(scope, []string{key}),
+			fmt.Sprintf("minimum duplicate string length must be an integer from 0 to %d", maximumRuleThreshold)}
+	}
+	return new(int(length)), nil
 }
 
 func applyRuleFields(settings map[RuleID]RuleSettings, fields map[string]any, scope []string) *configProblem {
@@ -266,6 +297,7 @@ func ConfigExample() string {
 	var example strings.Builder
 	example.WriteString("# Save as .marinadoreview/config.toml in the directory where review starts.\n")
 	example.WriteString("# Omitted settings use the defaults below. Maximum values are allowed at the boundary.\n\n")
+	_, _ = fmt.Fprintf(&example, "# min_duplicate_string_length = %d  # Decoded characters. Use 0 for no minimum.\n", defaultDuplicateStringLength)
 	example.WriteString("# allowed_magic_numbers = [-1, 0, 1]\n")
 	example.WriteString("# include_generated = false\n")
 	example.WriteString("# include_vendor = false\n")

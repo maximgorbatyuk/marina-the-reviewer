@@ -36,9 +36,13 @@ func TestStaticWebPinnedDuplicateLiterals(t *testing.T) {
 				t.Fatal(err)
 			}
 			policy := DefaultPolicy()
+			policy.MinDuplicateStringLength[tc.language] = 0
 			for _, id := range RuleIDs() {
 				setting := policy.Rule(tc.language, id)
 				setting.Enabled = id == DuplicateStringLiterals
+				if setting.Enabled {
+					setting.Threshold = 2
+				}
 				policy.Rules[tc.language][id] = setting
 			}
 			result, err := selection.Analyze(t.Context(), policy)

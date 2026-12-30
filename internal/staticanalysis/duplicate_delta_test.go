@@ -157,6 +157,9 @@ func assertDuplicateDelta(t *testing.T, before, after map[string]string, active 
 	for _, id := range RuleIDs() {
 		setting := policy.Rule(Go, id)
 		setting.Enabled = id == active
+		if id == DuplicateStringLiterals && threshold == 0 {
+			setting.Threshold = 2
+		}
 		if setting.Enabled && threshold != 0 {
 			setting.Threshold = threshold
 		}
@@ -178,5 +181,27 @@ func assertDuplicateDelta(t *testing.T, before, after map[string]string, active 
 	finding := result.Findings[0]
 	if finding.Path != wantPath || finding.Range.StartLine != wantLine || finding.RuleID != active || len(finding.Related) != 1 {
 		t.Fatalf("unexpected duplicate evidence: %+v", finding)
+	}
+}
+
+func TestDuplicateStringGroupsAfterMove(t *testing.T) {
+	const header = "package sample\n"
+	const anchor = "var anchor = \"arrival marker\"\n"
+	const literal = "func moved() string { return \"arrival marker\" }\n"
+	const additions = "var first = \"arrival marker\"\nvar second = \"arrival marker\"\n"
+	policy := DefaultPolicy()
+	for id, settings := range policy.Rules[Go] {
+		settings.Enabled = id == DuplicateStringLiterals
+		policy.Rules[Go][id] = settings
+	}
+	result := pinnedStructuralResult(t,
+		map[string]string{"old.go": header + anchor + literal, "new.go": header + "var keep = true\n"},
+		map[string]string{"old.go": header + anchor, "new.go": header + "var keep = true\n" + literal + additions}, policy)
+	groups := result.StringDuplicateGroups()
+	if result.Status != Complete || len(result.Findings) != 2 || len(groups) != 1 || groups[0].Occurrences != 4 || len(groups[0].Locations) != 3 {
+		t.Fatalf("status %s, findings %+v, groups %+v", result.Status, result.Findings, groups)
+	}
+	if result.Findings[0].Range.StartLine != 4 || result.Findings[1].Range.StartLine != 5 {
+		t.Errorf("unexpected finding positions: %+v", result.Findings)
 	}
 }

@@ -121,3 +121,30 @@ func TestSavedStaticRunDeadlineClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeRunMissingStateDoesNotResend(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	cfg, calls := staticLocalProvider(t)
+	plan := savedStaticRegressionPlan(t, cwd, cfg)
+	dir := filepath.Join(cwd, "private")
+	args := []string{"run", "--input", plan, "--config", cfg, "--run-dir", dir}
+	for range 2 {
+		code, _, stderr := invokeStaticWorkflow(t, args...)
+		if code != 0 || calls.Load() != 1 {
+			t.Fatalf("exit %d, requests %d, stderr %q", code, calls.Load(), stderr)
+		}
+	}
+	code, _, stderr := invokeStaticWorkflow(t, "run", "--input", filepath.Join(dir, "plan.json"), "--config", cfg, "--run-dir", dir)
+	if code != 0 || calls.Load() != 1 {
+		t.Errorf("resume using private plan: exit %d, requests %d, stderr %q", code, calls.Load(), stderr)
+	}
+	if err := os.Rename(filepath.Join(dir, "state.json"), filepath.Join(cwd, "old-state.json")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr := invokeStaticWorkflow(t, args...)
+	result := readStaticCombinedTest(t, out)
+	if code != 5 || calls.Load() != 1 || len(result.Static.Findings) != 1 {
+		t.Fatalf("exit %d, requests %d, findings %d, stderr %q", code, calls.Load(), len(result.Static.Findings), stderr)
+	}
+}

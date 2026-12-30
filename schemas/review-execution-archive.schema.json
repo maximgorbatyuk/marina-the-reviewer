@@ -1060,6 +1060,14 @@
       ],
       "type": "object"
     },
+    "reviewStatus": {
+      "enum": [
+        "complete",
+        "partial",
+        "failed",
+        "unknown"
+      ]
+    },
     "runId": {
       "type": "string"
     },
@@ -1089,6 +1097,24 @@
             },
             "report": {
               "additionalProperties": false,
+              "dependentRequired": {
+                "policy": [
+                  "policySha256"
+                ],
+                "policySha256": [
+                  "policy"
+                ]
+              },
+              "if": {
+                "properties": {
+                  "policyApplied": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "policyApplied"
+                ]
+              },
               "properties": {
                 "analyzers": {
                   "items": {
@@ -1220,6 +1246,9 @@
                         "items": {
                           "additionalProperties": false,
                           "properties": {
+                            "evidenceLimited": {
+                              "type": "boolean"
+                            },
                             "reason": {
                               "type": "string"
                             },
@@ -1496,6 +1525,17 @@
                         "includeVendor": {
                           "type": "boolean"
                         },
+                        "minDuplicateStringLength": {
+                          "additionalProperties": {
+                            "maximum": 2147483647,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
                         "rules": {
                           "additionalProperties": {
                             "additionalProperties": {
@@ -1539,6 +1579,9 @@
                     }
                   ]
                 },
+                "policyApplied": {
+                  "type": "boolean"
+                },
                 "policySha256": {
                   "type": "string"
                 },
@@ -1568,6 +1611,12 @@
                 "coverage",
                 "findings"
               ],
+              "then": {
+                "required": [
+                  "policy",
+                  "policySha256"
+                ]
+              },
               "type": "object"
             },
             "stopBeforeAi": {

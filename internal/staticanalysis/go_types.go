@@ -5,7 +5,7 @@ import (
 	"go/ast"
 	"go/build/constraint"
 	"go/token"
-	"maps"
+	"go/types"
 	"path"
 	"slices"
 	"strconv"
@@ -40,7 +40,58 @@ func goConstrainedSource(filename, preamble string) bool {
 	return false
 }
 
-func goTypeParts(ctx context.Context, physical *token.File, file *ast.File) ([]typePart, map[string]string) {
+func goTypeParts(
+	ctx context.Context, physical *token.File, file *ast.File, proof goErrorProof,
+) ([]typePart, map[string]string) {
+	aliases := goTypeImportAliases(file)
+	var parts []typePart
+	for _, declaration := range file.Decls {
+		if ctx.Err() != nil {
+			break
+		}
+		switch node := declaration.(type) {
+		case *ast.GenDecl:
+			parts = append(parts, goDeclaredTypeParts(ctx, physical, node, proof, aliases)...)
+		case *ast.FuncDecl:
+			if part := goTypeExtensionPart(ctx, physical, node, proof); part.name != "" {
+				parts = append(parts, part)
+			}
+		}
+	}
+	return parts, aliases
+}
+
+func goDeclaredTypeParts(
+	ctx context.Context, physical *token.File, node *ast.GenDecl, proof goErrorProof, aliases map[string]string,
+) []typePart {
+	var parts []typePart
+	for _, spec := range node.Specs {
+		typ, ok := spec.(*ast.TypeSpec)
+		if !ok {
+			continue
+		}
+		if !typ.Assign.IsValid() {
+			parts = append(parts, goTypeDeclarationPart(ctx, physical, typ, proof))
+			continue
+		}
+		recordGoTypeAlias(typ, proof, aliases)
+	}
+	return parts
+}
+
+func recordGoTypeAlias(typ *ast.TypeSpec, proof goErrorProof, aliases map[string]string) {
+	name := typ.Name.Name
+	switch ast.Unparen(typ.Type).(type) {
+	case *ast.StarExpr, *ast.ArrayType, *ast.MapType, *ast.FuncType, *ast.ChanType, *ast.StructType, *ast.InterfaceType:
+		// The nominal target of a pointer remains available to the structural rules.
+		aliases[goCompoundTypeAlias+name] = goCompoundTypeAlias
+	}
+	if target := proof.typeReference(typ.Type); target != "" {
+		aliases[name] = target
+	}
+}
+
+func goTypeImportAliases(file *ast.File) map[string]string {
 	aliases := map[string]string{}
 	for _, imported := range file.Imports {
 		location, err := strconv.Unquote(imported.Path.Value)
@@ -55,93 +106,176 @@ func goTypeParts(ctx context.Context, physical *token.File, file *ast.File) ([]t
 			aliases[name] = location + "#"
 		}
 	}
-	var parts []typePart
-	for _, declaration := range file.Decls {
-		if ctx.Err() != nil {
-			break
+	return aliases
+}
+
+func goTypeDeclarationPart(
+	ctx context.Context, physical *token.File, typ *ast.TypeSpec, proof goErrorProof,
+) typePart {
+	part := typePart{name: typ.Name.Name, start: physical.Offset(typ.Pos()), end: physical.Offset(typ.End())}
+	switch body := ast.Unparen(typ.Type).(type) {
+	case *ast.StructType:
+		for _, field := range body.Fields.List {
+			part.fields += max(1, len(field.Names))
 		}
-		switch node := declaration.(type) {
-		case *ast.GenDecl:
-			for _, spec := range node.Specs {
-				typ, ok := spec.(*ast.TypeSpec)
-				if !ok {
-					continue
-				}
-				if typ.Assign.IsValid() {
-					if target := goNominalType(typ.Type); target != "" {
-						aliases[typ.Name.Name] = target
-					}
-					continue
-				}
-				part := typePart{name: typ.Name.Name, start: physical.Offset(typ.Pos()), end: physical.Offset(typ.End())}
-				switch body := ast.Unparen(typ.Type).(type) {
-				case *ast.StructType:
-					for _, field := range body.Fields.List {
-						part.fields += max(1, len(field.Names))
-						if dependency := goNominalType(field.Type); dependency != "" {
-							part.dependencies = append(part.dependencies, dependency)
-						}
-					}
-				case *ast.InterfaceType:
-					for _, field := range body.Methods.List {
-						for _, name := range field.Names {
-							part.methods = append(part.methods, name.Name)
-						}
-					}
-				}
-				part.references = goReferencedTypes(ctx, typ.Type)
-				parts = append(parts, part)
+		part.dependencies = goTypeDependencies(body.Fields, proof)
+	case *ast.InterfaceType:
+		for _, field := range body.Methods.List {
+			for _, name := range field.Names {
+				part.methods = append(part.methods, name.Name)
 			}
-		case *ast.FuncDecl:
-			owner := goMetricReceiver(node.Recv)
-			name := owner
-			if name == "" && node.Type.Results != nil {
-				for _, result := range node.Type.Results.List {
-					target := goNominalType(result.Type)
-					if target != "" && node.Name.Name == "New"+target {
-						name = target
-						break
-					}
-				}
-			}
-			if name == "" {
-				continue
-			}
-			part := typePart{name: name, extension: true, start: physical.Offset(node.Pos()), end: physical.Offset(node.End())}
-			if owner != "" {
-				part.methods = []string{node.Name.Name}
-			} else if node.Type.Params != nil {
-				for _, field := range node.Type.Params.List {
-					if dependency := goNominalType(field.Type); dependency != "" {
-						part.dependencies = append(part.dependencies, dependency)
-					}
-				}
-			}
-			part.references = goReferencedTypes(ctx, node.Type)
-			if node.Body != nil {
-				ast.Inspect(node.Body, func(inner ast.Node) bool {
-					if ctx.Err() != nil {
-						return false
-					}
-					var expression ast.Expr
-					switch value := inner.(type) {
-					case *ast.ValueSpec:
-						expression = value.Type
-					case *ast.CompositeLit:
-						expression = value.Type
-					case *ast.TypeAssertExpr:
-						expression = value.Type
-					case *ast.TypeSpec:
-						expression = value.Type
-					}
-					part.references = append(part.references, goReferencedTypes(ctx, expression)...)
-					return true
-				})
-			}
-			parts = append(parts, part)
 		}
 	}
-	return parts, aliases
+	part.references = goReferencedTypes(ctx, typ.Type, proof, false)
+	return part
+}
+
+func goTypeExtensionPart(
+	ctx context.Context, physical *token.File, node *ast.FuncDecl, proof goErrorProof,
+) typePart {
+	owner := goMetricReceiver(node.Recv)
+	name := owner
+	if name == "" {
+		name = goConstructorType(node)
+	}
+	if name == "" {
+		return typePart{}
+	}
+	part := typePart{name: name, extension: true, start: physical.Offset(node.Pos()), end: physical.Offset(node.End())}
+	if owner != "" {
+		part.methods = []string{node.Name.Name}
+	} else {
+		part.dependencies = goTypeDependencies(node.Type.Params, proof)
+	}
+	part.references = goReferencedTypes(ctx, node.Type, proof, false)
+	if node.Body != nil {
+		references, pending := goBodyTypeReferences(ctx, node.Body, proof)
+		part.references = append(part.references, references...)
+		part.goAllocationTypes = pending
+		if proof.info == nil {
+			part.reasons = map[RuleID]string{MaxReferencedTypes: goSemanticBudgetLimit}
+		}
+	}
+	return part
+}
+
+func goTypeDependencies(fields *ast.FieldList, proof goErrorProof) []string {
+	if fields == nil {
+		return nil
+	}
+	var dependencies []string
+	for _, field := range fields.List {
+		if name := proof.typeReference(field.Type); name != "" {
+			dependencies = append(dependencies, name)
+		}
+	}
+	return dependencies
+}
+
+func goConstructorType(node *ast.FuncDecl) string {
+	if node.Type.Results == nil {
+		return ""
+	}
+	for _, result := range node.Type.Results.List {
+		target := goNominalType(result.Type)
+		if target != "" && node.Name.Name == "New"+target {
+			return target
+		}
+	}
+	return ""
+}
+
+type goAllocationType struct{ builtin, name string }
+
+func goBodyTypeReferences(ctx context.Context, body *ast.BlockStmt, proof goErrorProof) ([]string, []goAllocationType) {
+	info := proof.info
+	var refs []string
+	var pending []goAllocationType
+	ast.Inspect(body, func(node ast.Node) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		var explicit ast.Expr
+		switch node := node.(type) {
+		case *ast.ValueSpec:
+			explicit = node.Type
+		case *ast.CompositeLit:
+			explicit = node.Type
+		case *ast.TypeAssertExpr:
+			explicit = node.Type
+		case *ast.TypeSpec:
+			explicit = node.Type
+		case *ast.CallExpr:
+			var candidate goAllocationType
+			explicit, candidate = goAllocationArgument(node, proof)
+			if candidate.name != "" {
+				pending = append(pending, candidate)
+			}
+		case *ast.Ident:
+			if name := goUsedTypeName(info, node); name != "" {
+				refs = append(refs, name)
+			}
+		case *ast.SelectorExpr:
+			if info != nil && info.Types[node].IsType() {
+				refs = append(refs, proof.typeReference(node))
+				return false
+			}
+		}
+		refs = append(refs, goReferencedTypes(ctx, explicit, proof, true)...)
+		return true
+	})
+	return refs, pending
+}
+
+const goLocalTypePrefix = "\x00go-local:"
+
+func goUsedTypeName(info *types.Info, ident *ast.Ident) string {
+	if info == nil {
+		return ""
+	}
+	name, ok := info.Uses[ident].(*types.TypeName)
+	if !ok {
+		return ""
+	}
+	if _, parameter := name.Type().(*types.TypeParam); parameter {
+		return ""
+	}
+	if name.Pkg() == nil || name.Parent() == name.Pkg().Scope() {
+		return name.Name()
+	}
+	if name.IsAlias() {
+		// The alias declaration's right-hand side supplies its references.
+		return ""
+	}
+	return goLocalTypePrefix + strconv.Itoa(int(name.Pos())) + ":" + name.Name()
+}
+
+func goAllocationArgument(call *ast.CallExpr, proof goErrorProof) (ast.Expr, goAllocationType) {
+	info := proof.info
+	if info == nil || len(call.Args) == 0 {
+		return nil, goAllocationType{}
+	}
+	builtin, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok || builtin.Name != "new" && builtin.Name != "make" || info.Uses[builtin] != types.Universe.Lookup(builtin.Name) {
+		return nil, goAllocationType{}
+	}
+	argument := ast.Unparen(call.Args[0])
+	switch argument := argument.(type) {
+	case *ast.Ident:
+		if info.Uses[argument] == nil {
+			// Other files can establish whether an unresolved package name denotes a type.
+			return nil, goAllocationType{builtin.Name, argument.Name}
+		}
+	case *ast.SelectorExpr:
+		if base, ok := argument.X.(*ast.Ident); ok {
+			if _, imported := info.Uses[base].(*types.PkgName); imported {
+				return nil, goAllocationType{builtin.Name, proof.typeReference(argument)}
+			}
+		}
+	case *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.StructType, *ast.InterfaceType, *ast.FuncType:
+		return argument, goAllocationType{}
+	}
+	return nil, goAllocationType{}
 }
 
 func goNominalType(expression ast.Expr) string {
@@ -169,7 +303,8 @@ func goNominalType(expression ast.Expr) string {
 	}
 }
 
-func goReferencedTypes(ctx context.Context, expression ast.Expr) []string {
+func goReferencedTypes(ctx context.Context, expression ast.Expr, proof goErrorProof, useBindings bool) []string {
+	info := proof.info
 	var refs []string
 	if expression == nil {
 		return nil
@@ -180,15 +315,32 @@ func goReferencedTypes(ctx context.Context, expression ast.Expr) []string {
 		}
 		switch node := node.(type) {
 		case *ast.Ident:
-			refs = append(refs, node.Name)
+			if goReferenceIsTypeParameter(proof, node) {
+				return false
+			}
+			if !useBindings || info == nil || info.Uses[node] == nil {
+				refs = append(refs, node.Name)
+			} else if name := goUsedTypeName(info, node); name != "" {
+				refs = append(refs, name)
+			}
 		case *ast.SelectorExpr:
-			refs = append(refs, goNominalType(node))
+			refs = append(refs, proof.typeReference(node))
+			return false
+		case *ast.IndexExpr:
+			refs = append(refs, proof.typeReference(node))
+			refs = append(refs, goReferencedTypes(ctx, node.Index, proof, useBindings)...)
+			return false
+		case *ast.IndexListExpr:
+			refs = append(refs, proof.typeReference(node))
+			for _, argument := range node.Indices {
+				refs = append(refs, goReferencedTypes(ctx, argument, proof, useBindings)...)
+			}
 			return false
 		case *ast.Field:
-			refs = append(refs, goReferencedTypes(ctx, node.Type)...)
+			refs = append(refs, goReferencedTypes(ctx, node.Type, proof, useBindings)...)
 			return false
 		case *ast.ArrayType:
-			refs = append(refs, goReferencedTypes(ctx, node.Elt)...)
+			refs = append(refs, goReferencedTypes(ctx, node.Elt, proof, useBindings)...)
 			return false
 		}
 		return true
@@ -196,106 +348,25 @@ func goReferencedTypes(ctx context.Context, expression ast.Expr) []string {
 	return refs
 }
 
-type goBooleanParameter struct {
-	name     string
-	count    int
-	shadowed bool
+func goReferenceIsTypeParameter(proof goErrorProof, identifier *ast.Ident) bool {
+	if proof.info != nil {
+		if binding := proof.info.Uses[identifier]; binding != nil {
+			return goTypeParameterBinding(binding)
+		}
+	}
+	return goTypeParameterBinding(goScopedBinding(proof.fileScope, identifier))
 }
 
-func goBooleanParameters(typ *ast.FuncType, node ast.Node) []goBooleanParameter {
-	if typ.Params == nil {
-		return nil
+func (index typeSourceIndex) unresolvedGoReference(source analyzedSource, name string) string {
+	for range maxGoBindingDepth {
+		if goExternalImport(goImportedTypePath(name), index.goModules) {
+			return externalGoReference
+		}
+		alias, found := index.goAliases[typeIdentity{index.scope(source), name}]
+		if !found || alias.target == "" || alias.target == name {
+			break
+		}
+		source, name = index.files[alias.path], alias.target
 	}
-	shadow := map[string]bool{}
-	if typ.TypeParams != nil {
-		for _, field := range typ.TypeParams.List {
-			for _, name := range field.Names {
-				shadow[name.Name] = true
-			}
-		}
-	}
-	if declaration, ok := node.(*ast.FuncDecl); ok && declaration.Recv != nil && len(declaration.Recv.List) > 0 {
-		receiver := ast.Unparen(declaration.Recv.List[0].Type)
-		if pointer, ok := receiver.(*ast.StarExpr); ok {
-			receiver = ast.Unparen(pointer.X)
-		}
-		var arguments []ast.Expr
-		switch indexed := receiver.(type) {
-		case *ast.IndexExpr:
-			arguments = []ast.Expr{indexed.Index}
-		case *ast.IndexListExpr:
-			arguments = indexed.Indices
-		}
-		for _, argument := range arguments {
-			if identifier, ok := argument.(*ast.Ident); ok {
-				shadow[identifier.Name] = true
-			}
-		}
-	}
-	var parameters []goBooleanParameter
-	for _, field := range typ.Params.List {
-		switch fieldType := ast.Unparen(field.Type).(type) {
-		case *ast.Ident, *ast.SelectorExpr:
-			name := goNominalType(fieldType)
-			parameters = append(parameters, goBooleanParameter{name, max(1, len(field.Names)), shadow[name]})
-		}
-	}
-	return parameters
-}
-
-func resolveGoBooleanParameters(ctx context.Context, sources []analyzedSource) {
-	type packageTypes struct {
-		names   map[string]bool
-		aliases map[string]string
-	}
-	packages := map[string]*packageTypes{}
-	for _, source := range sources {
-		if ctx.Err() != nil {
-			return
-		}
-		key := path.Dir(source.path) + "#" + source.metrics.packageName
-		group := packages[key]
-		if group == nil {
-			group = &packageTypes{names: map[string]bool{}, aliases: map[string]string{}}
-			packages[key] = group
-		}
-		for _, part := range source.metrics.types {
-			if !part.extension {
-				group.names[part.name] = true
-			}
-		}
-		for name, target := range source.metrics.typeAliases {
-			if !strings.HasSuffix(target, "#") {
-				if prior, exists := group.aliases[name]; exists && prior != target {
-					target = "?"
-				}
-				group.aliases[name] = target
-			}
-		}
-	}
-	for i := range sources {
-		if ctx.Err() != nil {
-			return
-		}
-		source := &sources[i]
-		group := packages[path.Dir(source.path)+"#"+source.metrics.packageName]
-		source.metrics.functions = slices.Clone(source.metrics.functions)
-		for j := range source.metrics.functions {
-			function := &source.metrics.functions[j]
-			count, unknown := 0, 0
-			for _, parameter := range function.goBooleanParams {
-				name := parameter.name
-				for depth := 0; depth < 24 && group.aliases[name] != ""; depth++ {
-					name = group.aliases[name]
-				}
-				if parameter.shadowed || !group.names[name] && !typeScalar(Go, name) {
-					unknown += parameter.count
-				} else if name == "bool" && !group.names[name] {
-					count += parameter.count
-				}
-			}
-			function.values = maps.Clone(function.values)
-			function.values[MaxBooleanParameters], function.booleanUnknown = count, unknown
-		}
-	}
+	return unresolvedReference
 }

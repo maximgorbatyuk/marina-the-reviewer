@@ -223,6 +223,8 @@ marinadoreview run --input plan.json --run-dir ./review-run/my-change --output r
 
 Repeat the last command with the same plan and directory to reuse completed results. The private journal records actual provider/model/role, request hashes, attempts, usage, lineage and model outputs. API keys are excluded from plans, journals, results and events. A plan has a one-hour total execution deadline, including resume, plus a timeout for each request.
 
+If `state.json` is missing and the directory still contains its saved plan or events, `run` exits with code 5. A previous request may already have been sent. Preserve the directory for inspection. A deliberately new execution uses a clean directory. Deleting the whole directory removes the evidence required to distinguish it from a new run.
+
 Use `plan --mode all --input snapshot.json` to save the static report and its decision in a native plan alongside the AI batches. Later `run` calls use the saved decision and policy. The default `plan` command continues to create AI plans.
 
 Source, prompt, routing and budgets are fixed in a plan. Use `plan --input plan.json ...` to change them. `run` accepts credential overrides but rejects provider/model/routing/prompt/budget overrides. Changing the endpoint does not implicitly reuse its old token.
@@ -244,9 +246,11 @@ marinadoreview archive --run-dir ./review-run/my-change --output recovered-archi
 
 `capabilities --json` reports `executionArchiveVersion: 1`. The archive has kind `ReviewExecutionArchive` and includes the native result, source commit IDs, the semantic plan hash, the SHA-256 of the saved `plan.json` bytes, work lineage, prepared inputs, candidate audit and each attempt. Attempts include a physical request ID shared with token statistics, the actual HTTP request and response payloads, model output as a string, usage, finish reason and safe diagnostics. Invalid or truncated model text remains a string. Credentials are redacted, including JSON-escaped values. HTTP bodies are read without an application size cutoff. `responsePayloadTruncated` marks a response that the transport did not finish reading; every received byte is retained. Archive and run-state document size limits still apply.
 
+Combined execution archives include `reviewStatus` for the overall review. The archive's `status` continues to describe AI execution. An archive with complete AI execution and partial static coverage has `status: "complete"` and `reviewStatus: "partial"`.
+
 The `archive` command reads a saved run without provider configuration or an AI request. It requires the run to be unlocked and rejects a changed plan or corrupt state. It can recover the native result when `result.json` was not written. A request interrupted before its final state was saved is reported as `unknown`; export does not retry it. Use the same saved plan and run directory to resume execution. Running `review` again creates a new plan and new review IDs.
 
-Archives and run state are private files with a 128 MiB limit. Snapshots, plans, inputs and native results keep the 64 MiB document limit. An oversized archive fails explicitly and preserves an existing output file. Archive output must be separate from input, result, event and run-state files. Keep the plan and run directory for recovery. Runs made before archive support can still resume, but export fails if an earlier attempt has no captured archive data. The existing native `ReviewResult` format and `marina-v3` export remain unchanged.
+Archives and run state are private files with a 128 MiB limit. Snapshots, plans, inputs and native results keep the 64 MiB document limit. An oversized archive fails explicitly and preserves an existing output file. Report, event and archive destinations must be separate from their inputs and private state files. Keep the plan and run directory for recovery. Runs made before archive support can still resume, but export fails if an earlier attempt has no captured archive data. The existing native `ReviewResult` format and `marina-v3` export remain unchanged.
 
 Primary overrides are available for one-shot reviews:
 
@@ -371,7 +375,8 @@ Token counts are conservative estimates, not provider tokenizer results. Plannin
 | 3 | Partial/incomplete review |
 | 4 | AI failure without a completed batch |
 | 5 | Invalid contract, source, state or output |
-| 10 | Complete review reached `--fail-on warning\|error\|critical` threshold |
+| 10 | Complete review reached a finding threshold or stopped before AI |
+| 124 | Deadline exceeded |
 | 130 | User cancellation |
 
 ## Development

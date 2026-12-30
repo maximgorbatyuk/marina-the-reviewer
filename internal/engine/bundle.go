@@ -1,11 +1,9 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,6 +14,8 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/runstore"
 )
+
+const bundlePreparedBatchKind = "ReviewPreparedBatch"
 
 // ReviewArtifactBundleVersion identifies the bundle wire format for offline import and export.
 const ReviewArtifactBundleVersion = 2
@@ -116,14 +116,19 @@ func OpenBundleWithPolicy(directory, invocation string, policy BundleResourcePol
 		return nil, err
 	}
 	b := &BundleStore{Directory: directory}
-	raw, err := runstore.ReadPrivate(filepath.Join(directory, "bundle.json"), runstore.MaximumDocumentBytes)
+	raw, err := runstore.ReadPrivate(filepath.Join(directory, BundleManifestFile), runstore.MaximumDocumentBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		b.Manifest = ArtifactBundle{SchemaVersion: 2, Kind: "ReviewArtifactBundle", Producer: Identity(), Compatibility: Contract(), InvocationSha256: invocation, RunID: UUID(), PassID: UUID(), SelectionVersion: review.CurrentSelectionVersion, Entries: map[string]runstore.ContentRef{}, Status: "prepared", StartedAt: time.Now().UTC(), DeadlineSeconds: policy.DeadlineSeconds, ResourcePolicy: policy}
+		b.Manifest = ArtifactBundle{
+			SchemaVersion: ReviewArtifactBundleVersion, Kind: bundleKind, Producer: Identity(), Compatibility: Contract(),
+			InvocationSha256: invocation, RunID: UUID(), PassID: UUID(), SelectionVersion: review.CurrentSelectionVersion,
+			Entries: map[string]runstore.ContentRef{}, Status: "prepared", StartedAt: time.Now().UTC(),
+			DeadlineSeconds: policy.DeadlineSeconds, ResourcePolicy: policy,
+		}
 	} else {
 		if err != nil {
 			return nil, err
 		}
-		if json.Unmarshal(raw, &b.Manifest) != nil || b.Manifest.SchemaVersion != 2 || b.Manifest.Kind != "ReviewArtifactBundle" || b.Manifest.Compatibility != Contract() || b.Manifest.Entries == nil || b.Manifest.StartedAt.IsZero() || b.Manifest.DeadlineSeconds < 1 || b.Manifest.DeadlineSeconds > 86400 {
+		if json.Unmarshal(raw, &b.Manifest) != nil || !validBundleManifest(b.Manifest) {
 			return nil, errors.New("saved bundle contract is invalid")
 		}
 		if invocation != "" && (b.Manifest.InvocationSha256 != invocation || b.Manifest.ResourcePolicy != policy) {
@@ -131,10 +136,13 @@ func OpenBundleWithPolicy(directory, invocation string, policy BundleResourcePol
 		}
 		policy = b.Manifest.ResourcePolicy
 	}
-	if policy.DeadlineSeconds < 1 || policy.DeadlineSeconds > 86400 || policy.MaximumPartBytes != runstore.MaximumContentPartBytes || b.Manifest.DeadlineSeconds != policy.DeadlineSeconds {
+	if policy.DeadlineSeconds < 1 || policy.DeadlineSeconds > 86400 ||
+		policy.MaximumPartBytes != runstore.MaximumContentPartBytes || b.Manifest.DeadlineSeconds != policy.DeadlineSeconds {
 		return nil, errors.New("bundle resource policy is invalid")
 	}
-	b.Content, err = runstore.NewContentStoreWithLimits(directory, runstore.ContentLimits{MaximumUniqueBytes: policy.MaximumUniqueBytes, MaximumParts: policy.MaximumParts})
+	b.Content, err = runstore.NewContentStoreWithLimits(directory, runstore.ContentLimits{
+		MaximumUniqueBytes: policy.MaximumUniqueBytes, MaximumParts: policy.MaximumParts,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +156,7 @@ func (b *BundleStore) SaveManifest() error {
 
 // SaveManifestContext writes the manifest atomically so interrupted updates cannot replace it partially.
 func (b *BundleStore) SaveManifestContext(ctx context.Context) error {
-	return runstore.AtomicJSONContext(ctx, filepath.Join(b.Directory, "bundle.json"), b.Manifest)
+	return runstore.AtomicJSONContext(ctx, filepath.Join(b.Directory, BundleManifestFile), b.Manifest)
 }
 
 // SaveSnapshot uses a background context for callers without cancellation support.
@@ -168,7 +176,7 @@ func (b *BundleStore) SaveSnapshotContext(ctx context.Context, snapshot Snapshot
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	b.Manifest.Entries["snapshot"] = ref
+	b.Manifest.Entries[EntrySnapshot] = ref
 	b.Manifest.BaseSha, b.Manifest.StartSha, b.Manifest.HeadSha = snapshot.Snapshot.BaseSha, snapshot.Snapshot.StartSha, snapshot.Snapshot.HeadSha
 	return b.SaveManifestContext(ctx)
 }
@@ -184,14 +192,14 @@ func (b *BundleStore) SnapshotContext(ctx context.Context) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return snapshot, err
 	}
-	ref, ok := b.Manifest.Entries["snapshot"]
+	ref, ok := b.Manifest.Entries[EntrySnapshot]
 	if !ok {
 		return snapshot, errors.New("bundle source snapshot is missing")
 	}
 	if err := b.Content.DecodeContext(ctx, ref, &snapshot); err != nil {
 		return snapshot, err
 	}
-	if snapshot.Kind != "ReviewSnapshot" || snapshot.SchemaVersion != 1 || snapshot.Compatibility != Contract() {
+	if snapshot.Kind != SnapshotKind || snapshot.SchemaVersion != 1 || snapshot.Compatibility != Contract() {
 		return snapshot, errors.New("bundle source snapshot contract is invalid")
 	}
 	return snapshot, review.ValidateSnapshotContext(ctx, snapshot.Snapshot)
@@ -202,7 +210,7 @@ func (b *BundleStore) SaveStaticStageContext(ctx context.Context, snapshot Snaps
 	if stage == nil || (stage.Mode != ModeStatic && stage.Mode != ModeAll) || b.Manifest.InvocationSha256 != "" {
 		return errors.New("bundle cannot replace its saved static invocation")
 	}
-	if snapshot.Kind != "ReviewSnapshot" || snapshot.SchemaVersion != 1 || snapshot.Compatibility != Contract() {
+	if snapshot.Kind != SnapshotKind || snapshot.SchemaVersion != 1 || snapshot.Compatibility != Contract() {
 		return errors.New("bundle source snapshot contract is invalid")
 	}
 	source := snapshot.Snapshot
@@ -220,7 +228,7 @@ func (b *BundleStore) SaveStaticStageContext(ctx context.Context, snapshot Snaps
 	if err != nil {
 		return err
 	}
-	b.Manifest.Entries["snapshot"], b.Manifest.Entries["static"] = snapshotRef, stageRef
+	b.Manifest.Entries[EntrySnapshot], b.Manifest.Entries[EntryStatic] = snapshotRef, stageRef
 	b.Manifest.BaseSha, b.Manifest.StartSha, b.Manifest.HeadSha = source.BaseSha, source.StartSha, source.HeadSha
 	b.Manifest.Mode, b.Manifest.StaticDigest = stage.Mode, stage.Digest
 	b.Manifest.RepositorySHA256 = review.Hash(repository)
@@ -239,7 +247,7 @@ func (b *BundleStore) staticInvocationHash() string {
 }
 
 func (b *BundleStore) hasStaticStage() bool {
-	_, hasRef := b.Manifest.Entries["static"]
+	_, hasRef := b.Manifest.Entries[EntryStatic]
 	return hasRef || b.Manifest.Mode != "" || b.Manifest.StaticDigest != "" || b.Manifest.RepositorySHA256 != "" || b.Manifest.AIInvocationSHA256 != ""
 }
 
@@ -260,7 +268,7 @@ func (b *BundleStore) staticStageForSource(ctx context.Context, source review.Sn
 		return nil, ctx.Err()
 	}
 	m := b.Manifest
-	ref, ok := m.Entries["static"]
+	ref, ok := m.Entries[EntryStatic]
 	if !ok || m.Mode != ModeStatic && m.Mode != ModeAll || m.RepositorySHA256 == "" ||
 		m.StaticDigest == "" || m.InvocationSha256 != b.staticInvocationHash() ||
 		m.BaseSha != source.BaseSha || m.StartSha != source.StartSha || m.HeadSha != source.HeadSha {
@@ -294,7 +302,7 @@ func (b *BundleStore) SharedDocumentContext(ctx context.Context) (Document, erro
 	if err := ctx.Err(); err != nil {
 		return document, err
 	}
-	ref, ok := b.Manifest.Entries["document"]
+	ref, ok := b.Manifest.Entries[EntryDocument]
 	if !ok {
 		return document, errors.New("shared document is missing")
 	}
@@ -304,16 +312,33 @@ func (b *BundleStore) SharedDocumentContext(ctx context.Context) (Document, erro
 	if err := ctx.Err(); err != nil {
 		return document, err
 	}
-	if document.Kind != "ReviewDocument" || document.SchemaVersion != 1 || document.Compatibility != Contract() || document.Document.BaseSha != b.Manifest.BaseSha || document.Document.StartSha != b.Manifest.StartSha || document.Document.HeadSha != b.Manifest.HeadSha || document.Document.SelectionVersion != b.Manifest.SelectionVersion {
+	if !matchesSharedDocument(b, document) {
 		return document, errors.New("shared document identity is invalid")
 	}
 	return document, nil
 }
 
+func matchesSharedDocument(b *BundleStore, document Document) bool {
+	compatible := document.Kind == DocumentKind && document.SchemaVersion == 1 &&
+		document.Compatibility == Contract()
+	matchesSource := document.Document.BaseSha == b.Manifest.BaseSha &&
+		document.Document.StartSha == b.Manifest.StartSha && document.Document.HeadSha == b.Manifest.HeadSha
+	return compatible && matchesSource && document.Document.SelectionVersion == b.Manifest.SelectionVersion
+}
+
 // PackPrepared moves prepared batch content into the bundle to avoid repeated inline storage.
 func (b *BundleStore) PackPrepared(prepared review.PreparedBatch) (runstore.ContentRef, error) {
-	prepared.Input.Graph = review.Graph{Nodes: []review.GraphNode{}, Edges: []review.GraphEdge{}, Limitations: []string{}, Sha256: prepared.Input.Graph.Sha256}
-	return b.Content.PutJSON(BundlePreparedBatch{2, "ReviewPreparedBatch", b.Manifest.Entries["document"].Sha256, prepared})
+	return b.Content.PutJSON(packPreparedBatch(b, prepared))
+}
+
+func packPreparedBatch(b *BundleStore, prepared review.PreparedBatch) BundlePreparedBatch {
+	prepared.Input.Graph = review.Graph{
+		Nodes:       []review.GraphNode{},
+		Edges:       []review.GraphEdge{},
+		Limitations: []string{},
+		Sha256:      prepared.Input.Graph.Sha256,
+	}
+	return BundlePreparedBatch{2, bundlePreparedBatchKind, b.Manifest.Entries[EntryDocument].Sha256, prepared}
 }
 
 // ReadPrepared uses a background context for callers without cancellation support.
@@ -334,9 +359,8 @@ func (b *BundleStore) ReadPreparedContext(ctx context.Context, ref runstore.Cont
 		return review.PreparedBatch{}, err
 	}
 	batch := stored.Batch
-	g := batch.Input.Graph
 	d := b.document
-	if stored.SchemaVersion != 2 || stored.Kind != "ReviewPreparedBatch" || stored.DocumentSha256 != b.Manifest.Entries["document"].Sha256 || len(g.Nodes) != 0 || len(g.Edges) != 0 || len(g.Limitations) != 0 || g.Sha256 != d.Graph.Sha256 || batch.Input.Batch.GraphSha256 != d.Graph.Sha256 || batch.Input.BaseSha != d.BaseSha || batch.Input.StartSha != d.StartSha || batch.Input.HeadSha != d.HeadSha || batch.Input.ManifestSha256 != d.ManifestSha256 {
+	if !preparedBatchMatchesDocument(stored, d, b.Manifest.Entries[EntryDocument].Sha256) {
 		return batch, errors.New("prepared reference does not match its shared document")
 	}
 	batch.Input.Graph = d.Graph
@@ -353,267 +377,27 @@ func (b *BundleStore) ReadPreparedContext(ctx context.Context, ref runstore.Cont
 	return batch, nil
 }
 
-// SavePlan uses a background context for callers without cancellation support.
-func (b *BundleStore) SavePlan(plan Plan) error {
-	return b.SavePlanContext(context.Background(), plan)
-}
-
-// SavePlanContext stores prepared inputs and plan identity for reproducible execution and resume.
-func (b *BundleStore) SavePlanContext(ctx context.Context, plan Plan) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if b.Manifest.BaseSha != "" && (b.Manifest.BaseSha != plan.Document.BaseSha || b.Manifest.StartSha != plan.Document.StartSha || b.Manifest.HeadSha != plan.Document.HeadSha) {
-		return errors.New("plan source differs from the saved snapshot")
-	}
-	if err := plan.ValidateStaticStageContext(ctx); err != nil {
-		return err
-	}
-	stage, err := b.StaticStageContext(ctx)
-	if err != nil {
-		return err
-	}
-	var staticRef *runstore.ContentRef
-	if stage != nil {
-		if !stage.AIAllowed() || b.Manifest.AIInvocationSHA256 == "" || plan.Static == nil || plan.Static.Digest != stage.Digest {
-			return errors.New("plan does not match the saved static decision")
-		}
-		value := b.Manifest.Entries["static"]
-		staticRef = &value
-	} else if plan.Static != nil {
-		return errors.New("plan has no matching static artifact")
-	}
-	b.Manifest.BaseSha, b.Manifest.StartSha, b.Manifest.HeadSha = plan.Document.BaseSha, plan.Document.StartSha, plan.Document.HeadSha
-	b.document = plan.Document
-	doc := Document{1, "ReviewDocument", plan.Producer, plan.Compatibility, plan.Document, nil}
-	if len(plan.Prepared.Batches) > 0 {
-		doc.Task = plan.Prepared.Batches[0].Input.Task
-	}
-	var document runstore.ContentRef
-	if existing, ok := b.Manifest.Entries["document"]; ok {
-		original, e := b.SharedDocumentContext(ctx)
-		if e != nil {
-			return e
-		}
-		a, e := json.Marshal(original.Document)
-		if e != nil {
-			return e
-		}
-		if e = ctx.Err(); e != nil {
-			return e
-		}
-		c, e := json.Marshal(plan.Document)
-		if e != nil {
-			return e
-		}
-		if !bytes.Equal(a, c) {
-			return errors.New("shared document is immutable")
-		}
-		document = existing
-	} else {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		document, err = b.putDocumentContext(ctx, doc)
-		if err != nil {
-			return err
-		}
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	b.Manifest.Entries["document"] = document
-	b.Manifest.RunID, b.Manifest.PassID = plan.RunID, plan.PassID
-	b.Manifest.SelectionVersion = plan.Document.SelectionVersion
-	if err = b.SaveManifestContext(ctx); err != nil {
-		return err
-	}
-	p := BundlePlan{2, "ReviewPlan", plan.Producer, plan.Compatibility, plan.RunID, plan.PassID, document, plan.Route,
-		BundlePreparedPlan{plan.Prepared.Version, plan.Prepared.Purpose, plan.Prepared.GraphSha256, []runstore.ContentRef{}, plan.Prepared.Limitations, plan.Prepared.IsComplete, plan.Prepared.GraphPreflight, plan.Prepared.SplitReason}, plan.DeadlineSeconds, staticRef}
-	for _, batch := range plan.Prepared.Batches {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		prepared := batch
-		prepared.Input.Graph = review.Graph{Nodes: []review.GraphNode{}, Edges: []review.GraphEdge{}, Limitations: []string{}, Sha256: prepared.Input.Graph.Sha256}
-		ref, err := b.Content.PutJSONContext(ctx, BundlePreparedBatch{2, "ReviewPreparedBatch", b.Manifest.Entries["document"].Sha256, prepared})
-		if err != nil {
-			return err
-		}
-		p.Prepared.Batches = append(p.Prepared.Batches, ref)
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if err = runstore.AtomicJSONContext(ctx, filepath.Join(b.Directory, "plan.json"), p); err != nil {
-		return err
-	}
-	raw, err := runstore.ReadPrivateContext(ctx, filepath.Join(b.Directory, "plan.json"), runstore.MaximumDocumentBytes)
-	if err != nil {
-		return err
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	ref, err := b.Content.PutContext(ctx, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	semantic, err := json.Marshal(p)
-	if err != nil {
-		return err
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	b.Manifest.Entries["plan"] = ref
-	b.Manifest.PlanHash = review.Hash("review-plan-v2\n" + string(semantic))
-	b.Manifest.PlanFileSha256 = ref.Sha256
-	b.Manifest.RunID, b.Manifest.PassID = plan.RunID, plan.PassID
-	b.Manifest.SelectionVersion = plan.Document.SelectionVersion
-	b.Manifest.Status = "planned"
-	return b.SaveManifestContext(ctx)
-}
-
-// LoadPlan uses a background context for callers without cancellation support.
-func (b *BundleStore) LoadPlan() (Plan, error) {
-	return b.LoadPlanContext(context.Background())
-}
-
-// LoadPlanContext validates saved plan metadata and resolves its content references.
-func (b *BundleStore) LoadPlanContext(ctx context.Context) (Plan, error) {
-	var plan Plan
-	if err := ctx.Err(); err != nil {
-		return plan, err
-	}
-	ref, ok := b.Manifest.Entries["plan"]
-	if !ok {
-		return plan, errors.New("bundle plan is missing")
-	}
-	var stored BundlePlan
-	if err := b.Content.DecodeContext(ctx, ref, &stored); err != nil {
-		return plan, err
-	}
-	if err := ctx.Err(); err != nil {
-		return plan, err
-	}
-	raw, err := runstore.ReadPrivateContext(ctx, filepath.Join(b.Directory, "plan.json"), runstore.MaximumDocumentBytes)
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return plan, err
-	}
-	if err != nil || review.Hash(string(raw)) != b.Manifest.PlanFileSha256 || ref.Sha256 != b.Manifest.PlanFileSha256 {
-		return plan, errors.New("saved physical bundle plan changed")
-	}
-	semantic, err := json.Marshal(stored)
-	if err != nil || review.Hash("review-plan-v2\n"+string(semantic)) != b.Manifest.PlanHash || stored.SchemaVersion != 2 || stored.Kind != "ReviewPlan" || stored.Compatibility != Contract() || stored.RunID != b.Manifest.RunID || stored.PassID != b.Manifest.PassID || stored.DeadlineSeconds != b.Manifest.DeadlineSeconds || stored.DocumentRef.Sha256 != b.Manifest.Entries["document"].Sha256 {
-		return plan, errors.New("saved bundle plan identity is invalid")
-	}
-	var document Document
-	if err = b.Content.DecodeContext(ctx, stored.DocumentRef, &document); err != nil {
-		return plan, err
-	}
-	if err = ctx.Err(); err != nil {
-		return plan, err
-	}
-	if document.Kind != "ReviewDocument" || document.SchemaVersion != 1 || document.Compatibility != Contract() || document.Document.BaseSha != b.Manifest.BaseSha || document.Document.StartSha != b.Manifest.StartSha || document.Document.HeadSha != b.Manifest.HeadSha || document.Document.SelectionVersion != b.Manifest.SelectionVersion {
-		return plan, errors.New("saved shared document belongs to a different source")
-	}
-	b.document = document.Document
-	var stage *StaticStage
-	if _, ok := b.Manifest.Entries["snapshot"]; ok {
-		snapshot, err := b.SnapshotContext(ctx)
-		if err != nil {
-			return plan, err
-		}
-		if snapshot.Snapshot.BaseSha != b.Manifest.BaseSha || snapshot.Snapshot.StartSha != b.Manifest.StartSha || snapshot.Snapshot.HeadSha != b.Manifest.HeadSha || snapshot.Snapshot.ManifestSha256 != document.Document.ManifestSha256 {
-			return plan, errors.New("shared document does not match its source snapshot")
-		}
-		stage, err = b.staticStageForSource(ctx, snapshot.Snapshot)
-		if err != nil {
-			return plan, err
-		}
-	} else if b.hasStaticStage() {
-		return plan, errors.New("saved static decision has no source snapshot")
-	}
-	if stage != nil {
-		if !stage.AIAllowed() || b.Manifest.AIInvocationSHA256 == "" || stored.StaticRef == nil || !sameBundleRef(*stored.StaticRef, b.Manifest.Entries["static"]) {
-			return plan, errors.New("saved plan does not match its static decision")
-		}
-	} else if stored.StaticRef != nil {
-		return plan, errors.New("saved plan has no matching static artifact")
-	}
-	prepared := review.PreparedPlan{Version: stored.Prepared.Version, Purpose: stored.Prepared.Purpose, GraphSha256: stored.Prepared.GraphSha256, Limitations: stored.Prepared.Limitations, IsComplete: stored.Prepared.IsComplete, GraphPreflight: stored.Prepared.GraphPreflight, SplitReason: stored.Prepared.SplitReason, Batches: []review.PreparedBatch{}}
-	for _, ref := range stored.Prepared.Batches {
-		batch, err := b.ReadPreparedContext(ctx, ref)
-		if err != nil {
-			return plan, err
-		}
-		prepared.Batches = append(prepared.Batches, batch)
-	}
-	plan = Plan{Kind: "ReviewPlan", Producer: stored.Producer, Compatibility: stored.Compatibility, RunID: stored.RunID, PassID: stored.PassID, Document: b.document, Route: stored.Route, Prepared: prepared, DeadlineSeconds: stored.DeadlineSeconds, bundle: b}
-	plan.AttachStaticStage(stage)
-	return plan, plan.ValidateContext(ctx)
-}
-
-// RecoverPlanMetadata uses a background context for callers without cancellation support.
-func (b *BundleStore) RecoverPlanMetadata() (bool, error) {
-	return b.RecoverPlanMetadataContext(context.Background())
-}
-
-// RecoverPlanMetadataContext restores plan metadata from the manifest when standalone metadata is unavailable.
-func (b *BundleStore) RecoverPlanMetadataContext(ctx context.Context) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if _, ok := b.Manifest.Entries["plan"]; ok {
-		return true, nil
-	}
-	raw, err := runstore.ReadPrivateContext(ctx, filepath.Join(b.Directory, "plan.json"), runstore.MaximumDocumentBytes)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	var stored BundlePlan
-	if json.Unmarshal(raw, &stored) != nil || stored.SchemaVersion != 2 || stored.Kind != "ReviewPlan" || stored.DocumentRef.Sha256 != b.Manifest.Entries["document"].Sha256 || stored.RunID != b.Manifest.RunID || stored.PassID != b.Manifest.PassID {
-		return false, errors.New("uncommitted physical plan does not match its invocation")
-	}
-	if err = ctx.Err(); err != nil {
-		return false, err
-	}
-	ref, err := b.Content.PutContext(ctx, bytes.NewReader(raw))
-	if err != nil {
-		return false, err
-	}
-	semantic, err := json.Marshal(stored)
-	if err != nil {
-		return false, err
-	}
-	if err = ctx.Err(); err != nil {
-		return false, err
-	}
-	b.Manifest.Entries["plan"] = ref
-	b.Manifest.PlanHash = review.Hash("review-plan-v2\n" + string(semantic))
-	b.Manifest.PlanFileSha256 = ref.Sha256
-	if _, err = b.LoadPlanContext(ctx); err != nil {
-		return false, err
-	}
-	if err = ctx.Err(); err != nil {
-		return false, err
-	}
-	return true, b.SaveManifestContext(ctx)
+func preparedBatchMatchesDocument(stored BundlePreparedBatch, document review.Document, documentSha256 string) bool {
+	compatible := stored.SchemaVersion == 2 && stored.Kind == bundlePreparedBatchKind &&
+		stored.DocumentSha256 == documentSha256
+	input := stored.Batch.Input
+	graph := input.Graph
+	graphIsShared := len(graph.Nodes) == 0 && len(graph.Edges) == 0 && len(graph.Limitations) == 0
+	graphMatches := graph.Sha256 == document.Graph.Sha256 && input.Batch.GraphSha256 == document.Graph.Sha256
+	sourceMatches := input.BaseSha == document.BaseSha && input.StartSha == document.StartSha &&
+		input.HeadSha == document.HeadSha && input.ManifestSha256 == document.ManifestSha256
+	return compatible && graphIsShared && graphMatches && sourceMatches
 }
 
 // SaveResult stores the execution result so later commands do not need to rerun inference.
-func (b *BundleStore) SaveResult(result Result) error {
+func (b *BundleStore) SaveResult(result Result, stage *StaticStage) error {
 	result.Producer = b.Manifest.Producer
 	ref, err := b.Content.PutJSON(result)
 	if err != nil {
 		return err
 	}
-	b.Manifest.Entries["result"] = ref
-	b.Manifest.Status = result.Status
+	b.Manifest.Entries[EntryResult] = ref
+	b.Manifest.Status = ReviewStatus(stage, result.Status, "")
 	return b.SaveManifest()
 }
 
@@ -755,21 +539,4 @@ func writeArray[T any](writer io.Writer, values []T) error {
 	}
 	_, err := io.WriteString(writer, "]")
 	return err
-}
-
-// PlanBytes uses a background context for callers without cancellation support.
-func (b *BundleStore) PlanBytes() ([]byte, error) {
-	return b.PlanBytesContext(context.Background())
-}
-
-// PlanBytesContext reads the stored plan bytes without reconstructing source and batch content.
-func (b *BundleStore) PlanBytesContext(ctx context.Context) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ref, ok := b.Manifest.Entries["plan"]
-	if !ok {
-		return nil, fmt.Errorf("bundle plan is missing")
-	}
-	return b.Content.BytesContext(ctx, ref)
 }

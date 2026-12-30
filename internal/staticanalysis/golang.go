@@ -23,6 +23,14 @@ type goMetricSite struct {
 	semantic        semanticEvidence
 }
 
+type goMetricFile struct {
+	source   *review.SourceSnapshot
+	file     *ast.File
+	physical *token.File
+	proof    goErrorProof
+	tokens   []metricToken
+}
+
 func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceMetrics, error) {
 	if err := ctx.Err(); err != nil {
 		return sourceMetrics{}, err
@@ -31,55 +39,92 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 		return sourceMetrics{}, nil
 	}
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, source.Path, source.Content, parser.SkipObjectResolution|parser.AllErrors|parser.ParseComments)
+	file, err := parseGoFile(fset, source)
 	if ctx.Err() != nil {
 		return sourceMetrics{}, ctx.Err()
 	}
 	if err != nil {
 		return sourceMetrics{}, nil
 	}
-	sites, err := goMetricSites(ctx, file)
+	names := goPackageNames(ctx, file)
+	proof := newGoErrorProof(ctx, file, fset, names)
+	unit := goMetricFile{source: source, file: file, physical: fset.File(file.Pos()), proof: proof}
+	return unit.measureParsed(ctx, names)
+}
+
+func parseGoFile(fset *token.FileSet, source *review.SourceSnapshot) (*ast.File, error) {
+	return parser.ParseFile(fset, source.Path, source.Content,
+		parser.SkipObjectResolution|parser.AllErrors|parser.ParseComments)
+}
+
+func (unit goMetricFile) measureParsed(ctx context.Context, packageNames map[string]bool) (sourceMetrics, error) {
+	sites, err := goMetricSites(ctx, unit.file)
 	if err != nil {
 		return sourceMetrics{}, err
 	}
-	physical := fset.File(file.Pos())
-	lines, tokens, err := scanGoMetrics(ctx, source.Content, physical, sites)
+	lines, tokens, err := scanGoMetrics(ctx, unit.source.Content, unit.physical, sites)
 	if err != nil {
 		return sourceMetrics{}, err
 	}
-	typeProof := newGoErrorProof(ctx, file, fset)
-	bindings := newGoBindings(ctx, typeProof.info, file, physical, source.Content, tokens)
+	unit.tokens = tokens
+	return unit.measure(ctx, sites, lines, packageNames)
+}
+
+func (unit goMetricFile) measure(ctx context.Context, sites []goMetricSite, lines []int,
+	packageNames map[string]bool) (sourceMetrics, error) {
+	bindings, err := unit.collectBindings(ctx, sites)
+	if err != nil {
+		return sourceMetrics{}, err
+	}
+	result := sourceMetrics{
+		packageName: unit.file.Name.Name, codeLines: len(lines), complete: true,
+		duplicateContent: unit.source.Content, goNames: packageNames,
+	}
+	if err := unit.collectFile(ctx, bindings, &result); err != nil {
+		return sourceMetrics{}, err
+	}
+	if err := unit.collectFunctions(ctx, sites, lines, &result); err != nil {
+		return sourceMetrics{}, err
+	}
+	return result, ctx.Err()
+}
+
+func (unit goMetricFile) collectBindings(ctx context.Context, sites []goMetricSite) (*goBindings, error) {
+	bindings := unit.newGoBindings(ctx)
 	for i := range sites {
 		if err := ctx.Err(); err != nil {
-			return sourceMetrics{}, err
+			return nil, err
 		}
 		site := &sites[i]
-		site.semantic = typeProof.collect(ctx, site, physical)
+		site.semantic = unit.proof.collect(ctx, site, unit.physical)
 		bindings.collect(site, &site.semantic)
+		limitConditionalGoBuiltins(&site.semantic, unit.proof.conditionalNames)
 	}
-	if err := assignGoRanges(ctx, source.Content, physical, sites, tokens); err != nil {
-		return sourceMetrics{}, err
-	}
-	result := sourceMetrics{packageName: file.Name.Name, codeLines: len(lines), complete: true, duplicateContent: source.Content}
-	if len(tokens) <= maxDuplicateTokensPerFile {
-		result.duplicateTokens = tokens
-		result.duplicateBoundaries = goDuplicateBoundaries(ctx, file, physical, tokens)
+	return bindings, assignGoRanges(ctx, unit.source.Content, unit.physical, sites, unit.tokens)
+}
+
+func (unit goMetricFile) collectFile(ctx context.Context, bindings *goBindings, result *sourceMetrics) error {
+	if len(unit.tokens) <= maxDuplicateTokensPerFile {
+		result.duplicateTokens = unit.tokens
+		result.duplicateBoundaries = goDuplicateBoundaries(ctx, unit.file, unit.physical, unit.tokens)
 	} else {
 		result.duplicateTokenLimited = true
 	}
-	result.duplicateLiterals, result.duplicateLiteralReason = goDuplicateLiterals(ctx, file, physical, source.Content)
-	result.style = goStyleEvidence(ctx, file, physical, source, typeProof.info)
-	result.goNames = goPackageNames(ctx, file)
-	result.goErrorResults = typeProof.errorResults(ctx, file)
-	result.goConstrained = goConstrainedSource(source.Path, source.Content[:physical.Offset(file.Package)])
-	fileEvidence := typeProof.collectPackage(ctx, file, physical)
-	bindings.imports(file, &fileEvidence)
-	result.semanticIssues, result.semanticReasons, err = finishSemanticEvidence(ctx, source.Content, fileEvidence)
+	result.duplicateLiterals, result.duplicateLiteralReason = goDuplicateLiterals(
+		ctx, unit.file, unit.physical, unit.source.Content,
+	)
+	result.style = goStyleEvidence(ctx, unit.file, unit.physical, unit.source, unit.proof.info)
+	result.goErrorResults = unit.proof.errorResults(ctx, unit.file)
+	preamble := unit.source.Content[:unit.physical.Offset(unit.file.Package)]
+	result.goConstrained = goConstrainedSource(unit.source.Path, preamble)
+	fileEvidence := unit.proof.collectPackage(ctx, unit.file, unit.physical)
+	bindings.imports(unit.file, &fileEvidence)
+	var err error
+	result.semanticIssues, result.semanticReasons, err = finishSemanticEvidence(ctx, unit.source.Content, fileEvidence)
 	if err != nil {
-		return sourceMetrics{}, err
+		return err
 	}
-	packageTypes := goFileTypes(file)
-	result.types, result.typeAliases = goTypeParts(ctx, physical, file)
+	result.types, result.typeAliases = goTypeParts(ctx, unit.physical, unit.file, unit.proof)
 	if result.goConstrained {
 		for i := range result.types {
 			result.types[i].reasons = map[RuleID]string{}
@@ -88,9 +133,12 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 			}
 		}
 	}
-	if err := finishTypeParts(ctx, source.Content, result.types); err != nil {
-		return sourceMetrics{}, err
-	}
+	return finishTypeParts(ctx, unit.source.Content, result.types)
+}
+
+func (unit goMetricFile) collectFunctions(ctx context.Context, sites []goMetricSite, lines []int,
+	result *sourceMetrics) error {
+	packageTypes := goFileTypes(unit.file)
 	for _, site := range sites {
 		var visibleTypes map[string]bool
 		if site.packageScope {
@@ -99,22 +147,23 @@ func parseGoMetrics(ctx context.Context, source *review.SourceSnapshot) (sourceM
 		}
 		flow, err := measureGoFlow(ctx, site, visibleTypes)
 		if err != nil {
-			return sourceMetrics{}, err
+			return err
 		}
 		low, _ := slices.BinarySearch(lines, site.position.StartLine)
 		high, _ := slices.BinarySearch(lines, site.position.EndLine+1)
 		site.signature = goSignature(site.signatureFields)
 		site.values = map[RuleID]int{
 			MaxFunctionLines: high - low, MaxParameters: goParameterCount(site.typ.Params),
-			MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleanOperators,
+			MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting,
+			MaxBooleanOperators: flow.booleanOperators,
 		}
 		flow.structure.addValues(site.values)
-		site.duplicateBody = branchSpan{physical.Offset(site.body.Pos()), physical.Offset(site.body.End())}
+		site.duplicateBody = branchSpan{unit.physical.Offset(site.body.Pos()), unit.physical.Offset(site.body.End())}
 		site.duplicateShape = site.fingerprint
-		site.goBooleanParams = goBooleanParameters(site.typ, site.node)
+		site.goBooleanParams = goBooleanParameters(site.typ, site.node, unit.proof)
 		result.functions = append(result.functions, site.functionMetrics)
 	}
-	return result, ctx.Err()
+	return ctx.Err()
 }
 
 type goMetricScope struct {
@@ -125,6 +174,7 @@ type goMetricScope struct {
 
 func goMetricSites(ctx context.Context, file *ast.File) ([]goMetricSite, error) {
 	var sites []goMetricSite
+	targets := map[*ast.FuncLit]string{}
 	scopes := []goMetricScope{{}}
 	ast.Inspect(file, func(node ast.Node) bool {
 		if node == nil {
@@ -140,6 +190,7 @@ func goMetricSites(ctx context.Context, file *ast.File) ([]goMetricSite, error) 
 			if n.Body == nil {
 				return false
 			}
+			indexGoAssignments(ctx, targets, n.Body)
 			owner := goMetricReceiver(n.Recv)
 			sites = append(sites, goMetricSite{
 				functionMetrics: functionMetrics{owner: owner, name: n.Name.Name},
@@ -150,6 +201,7 @@ func goMetricSites(ctx context.Context, file *ast.File) ([]goMetricSite, error) 
 				scope.name = owner + "." + scope.name
 			}
 		case *ast.FuncLit:
+			indexGoAssignments(ctx, targets, n.Body)
 			parent := scope.name
 			if scope.literalDepth > 0 {
 				parent += "/literal" + strconv.Itoa(scope.literalDepth)
@@ -158,6 +210,7 @@ func goMetricSites(ctx context.Context, file *ast.File) ([]goMetricSite, error) 
 				functionMetrics: functionMetrics{name: "func literal", parent: parent, closure: true},
 				node:            n, typ: n.Type, body: n.Body, packageScope: !scope.insideFunction,
 			})
+			sites[len(sites)-1].goAssignment = targets[n]
 			scope.insideFunction = true
 			scope.literalDepth++
 		case *ast.ValueSpec:
@@ -194,7 +247,7 @@ func goMetricReceiver(fields *ast.FieldList) string {
 func assignGoRanges(ctx context.Context, source string, file *token.File, sites []goMetricSite, tokens []metricToken) error {
 	points := make([]metricPositionPoint, 0, 2*len(sites))
 	builder := branchBuilder{ctx: ctx, source: source, tokens: tokens, limited: len(tokens) > maxBranchTokensPerFile}
-	collector := goBranchCollector{ctx: ctx, file: file, remaining: maxBranchTokensPerFile}
+	collector := goBranchCollector{ctx: ctx, file: file, remaining: maxBranchTokensPerFile, keys: &builder}
 	for i := range sites {
 		site := &sites[i]
 		points = append(points, metricPositionPoint{file.Offset(site.node.Pos()), &site.position.StartLine, &site.position.StartColumn},

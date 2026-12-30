@@ -279,3 +279,9 @@ func TestStaticCSharpBranchReplacement(t *testing.T) {
 		t.Errorf("wrong relational ternary columns: %+v", finding)
 	}
 }
+
+func TestCSharpInitializerBranches(t *testing.T) {
+	const source = "class Sample { int field = true ? false ? 1 : 2 : 3; int Property { get; } = true ? true ? 4 : 5 : 6; }"
+	result := pinnedStructuralResult(t, nil, map[string]string{"Sample.cs": source}, DefaultPolicy())
+	assertOutsideBranches(t, result, map[RuleID]int{NestedTernaryOperator: 2})
+}

@@ -61,41 +61,24 @@ func pairFunctions(ctx context.Context, base, head []analyzedSource) (symbolPair
 	if err := ctx.Err(); err != nil {
 		return symbolPairing{}, err
 	}
-	basePaths, unknownHead := make(map[string]bool, len(base)), map[string]bool{}
-	for _, file := range base {
-		if err := ctx.Err(); err != nil {
-			return symbolPairing{}, err
-		}
-		basePaths[file.path] = file.metrics.complete
-	}
-	for _, file := range head {
-		if err := ctx.Err(); err != nil {
-			return symbolPairing{}, err
-		}
-		if file.predecessor != "" && (!file.metrics.complete || file.baseUnavailable) {
-			unknownHead[file.predecessor] = true
-		}
-	}
-	before := functionRefs(ctx, base, basePaths, unknownHead, false)
-	after := functionRefs(ctx, head, basePaths, unknownHead, true)
-	pairs := symbolPairing{before: before, after: after, used: make([]bool, len(before)),
-		matched: make([]*functionMetrics, len(after)), uncertain: make([]bool, len(after))}
+	pairs := indexFunctionRefs(ctx, base, head)
 	// Consume surviving declarations before testing whether an identical body moved or was copied.
 	pairs.match(ctx, unchangedSymbolPosition, false)
 	pairs.matchClosurePermutations(ctx)
-	for _, pass := range []struct {
-		key              symbolKeyFunc
-		countBlockedHead bool
-	}{
-		{key: pinnedClosurePosition}, {key: pinnedBody}, {key: pinnedSignature}, {key: pinnedName},
-		// An unavailable Base can still leave competing evidence in the Head package.
-		{key: packageSymbolSignature, countBlockedHead: true},
-		{key: pinnedRenamedBody}, {key: globalNamedBody}, {key: globalSymbolBody}, {key: transferredTypeMember},
+	for _, key := range []symbolKeyFunc{
+		pinnedClosurePosition, pinnedGoUnchanged, pinnedGoAssignment, pinnedBody, pinnedSignature, pinnedName,
 	} {
-		pairs.match(ctx, pass.key, pass.countBlockedHead)
-		if err := ctx.Err(); err != nil {
-			return symbolPairing{}, err
-		}
+		pairs.match(ctx, key, false)
+	}
+	// An unavailable Base can still leave competing evidence in the Head package.
+	pairs.match(ctx, packageSymbolSignature, true)
+	pairs.match(ctx, goPackageSymbolName, true)
+	pairs.matchGoClosureSites(ctx)
+	for _, key := range []symbolKeyFunc{pinnedRenamedBody, globalNamedBody, globalSymbolBody, transferredTypeMember} {
+		pairs.match(ctx, key, false)
+	}
+	if err := ctx.Err(); err != nil {
+		return symbolPairing{}, err
 	}
 	for _, key := range []symbolKeyFunc{pinnedSignature, packageSymbolName, globalSymbolBody, transferredTypeMember, pinnedClosureWithoutParent} {
 		pairs.markUncertain(ctx, key)
@@ -105,6 +88,28 @@ func pairFunctions(ctx context.Context, base, head []analyzedSource) (symbolPair
 	}
 	pairs.markClosuresInEditedParents(ctx)
 	return pairs, ctx.Err()
+}
+
+func indexFunctionRefs(ctx context.Context, base, head []analyzedSource) symbolPairing {
+	basePaths, unknownHead := make(map[string]bool, len(base)), map[string]bool{}
+	for _, file := range base {
+		if err := ctx.Err(); err != nil {
+			return symbolPairing{}
+		}
+		basePaths[file.path] = file.metrics.complete
+	}
+	for _, file := range head {
+		if err := ctx.Err(); err != nil {
+			return symbolPairing{}
+		}
+		if file.predecessor != "" && (!file.metrics.complete || file.baseUnavailable) {
+			unknownHead[file.predecessor] = true
+		}
+	}
+	before := functionRefs(ctx, base, basePaths, unknownHead, false)
+	after := functionRefs(ctx, head, basePaths, unknownHead, true)
+	return symbolPairing{before: before, after: after, used: make([]bool, len(before)),
+		matched: make([]*functionMetrics, len(after)), uncertain: make([]bool, len(after))}
 }
 
 func matchFunctions(ctx context.Context, base, head []analyzedSource) ([]functionMatch, error) {
@@ -260,43 +265,53 @@ func functionRefs(ctx context.Context, files []analyzedSource, basePaths, unknow
 		if !file.metrics.complete {
 			continue
 		}
-		pairPath, blocked := file.path, unknownHead[file.path]
+		ref := functionRef{file: file, pairPath: file.path, blocked: unknownHead[file.path]}
 		if head {
-			pairPath = file.predecessor
-			blocked = file.baseUnavailable || pairPath != "" && !basePaths[pairPath]
+			ref.pairPath = file.predecessor
+			ref.blocked = file.baseUnavailable || ref.pairPath != "" && !basePaths[ref.pairPath]
 		}
-		var lineMap []symbolLineBand
-		if head && pairPath != "" && file.language != Go && file.language != "" {
-			lineMap = symbolLineMap(ctx, file.hunks, true)
-		}
-		trackEnclosing := file.language == Java || file.language == CSharp
-		var enclosing []int
-		for j := range file.metrics.functions {
-			if ctx.Err() != nil {
-				return nil
-			}
-			function := &file.metrics.functions[j]
-			baseLine := function.position.StartLine
-			if lineMap != nil {
-				baseLine = projectSymbolLine(lineMap, baseLine)
-			}
-			parent := -1
-			if trackEnclosing {
-				// Java and C# collect their explicit functions in lexical preorder.
-				for len(enclosing) > 0 {
-					top := enclosing[len(enclosing)-1]
-					if enclosesFunction(refs[top].function.position, function.position) {
-						parent = top
-						break
-					}
-					enclosing = enclosing[:len(enclosing)-1]
-				}
-				enclosing = append(enclosing, len(refs))
-			}
-			refs = append(refs, functionRef{file, function, pairPath, blocked, baseLine, parent})
-		}
+		refs = appendSourceFunctionRefs(ctx, refs, ref, head)
 	}
 	return refs
+}
+
+func appendSourceFunctionRefs(ctx context.Context, refs []functionRef, template functionRef, head bool) []functionRef {
+	file := template.file
+	var lineMap []symbolLineBand
+	if head && template.pairPath != "" && file.language != "" {
+		lineMap = symbolLineMap(ctx, file.hunks, file.language != Go)
+	}
+	trackEnclosing := file.language == Go || file.language == Java || file.language == CSharp
+	var enclosing []int
+	for i := range file.metrics.functions {
+		if ctx.Err() != nil {
+			return nil
+		}
+		ref := template
+		ref.function = &file.metrics.functions[i]
+		ref.baseLine = ref.function.position.StartLine
+		if lineMap != nil {
+			ref.baseLine = projectSymbolLine(lineMap, ref.baseLine)
+		}
+		ref.enclosing = -1
+		if trackEnclosing {
+			enclosing, ref.enclosing = enclosingSymbols(refs, enclosing, ref.function.position)
+			enclosing = append(enclosing, len(refs))
+		}
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
+func enclosingSymbols(refs []functionRef, enclosing []int, position Range) ([]int, int) {
+	for len(enclosing) > 0 {
+		top := enclosing[len(enclosing)-1]
+		if enclosesFunction(refs[top].function.position, position) {
+			return enclosing, top
+		}
+		enclosing = enclosing[:len(enclosing)-1]
+	}
+	return enclosing, -1
 }
 
 func enclosesFunction(outer, inner Range) bool {
@@ -502,4 +517,14 @@ func packageSymbolSignature(ref functionRef) (symbolMatchKey, bool) {
 	key, _ := packageSymbolName(ref)
 	key.signature = ref.function.signature
 	return key, !key.closure && key.name != "init" && key.name != "_" && key.signature != ""
+}
+
+func goPackageSymbolName(ref functionRef) (symbolMatchKey, bool) {
+	// Ordinary Go declarations cannot overload a name in the same package and receiver.
+	if ref.file.language != Go || ref.file.metrics.goConstrained {
+		return symbolMatchKey{}, false
+	}
+	key, ok := packageSymbolSignature(ref)
+	key.signature = ""
+	return key, ok
 }

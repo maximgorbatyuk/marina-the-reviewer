@@ -32,5 +32,6 @@ const (
 	defaultDuplicateEnabled           = true
 	defaultDuplicateSeverity          = Warning
 	defaultDuplicateCodeBlockLines    = 10
-	defaultDuplicateStringOccurrences = 2
+	defaultDuplicateStringOccurrences = 3
+	defaultDuplicateStringLength      = 4
 )

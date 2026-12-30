@@ -46,6 +46,7 @@ type htmlStaticReview struct {
 	CheckedFiles, FindingCount int
 	UnplacedGroups             []htmlStaticGroup
 	Limitations                []htmlStaticLimitation
+	StringGroups               []staticanalysis.StringDuplicateGroup
 }
 
 type htmlStaticGroup struct {
@@ -59,7 +60,10 @@ type htmlStaticFinding struct {
 	Related                                      []staticanalysis.RelatedLocation
 }
 
-type htmlStaticLimitation struct{ Path, Reason string }
+type htmlStaticLimitation struct {
+	Path, Rule, Reason string
+	EvidenceLimited    bool
+}
 
 type htmlReviewFile struct {
 	ID, Path, PreviousPath, Operation, SkipReason, Metadata string
@@ -272,7 +276,14 @@ func htmlStaticReport(report staticanalysis.Result, files []htmlReviewFile, newP
 		line, column        int
 	}
 	groups := map[groupKey]int{}
+	data.StringGroups = report.StringDuplicateGroups()
 	for _, finding := range report.Findings {
+		if finding.HasStringDuplicateGroup() {
+			if index, ok := newPaths[finding.Path]; ok {
+				files[index].CommentCount++
+			}
+			continue
+		}
 		symbol := finding.Symbol
 		if symbol == "" {
 			symbol = finding.DeclaringType
@@ -316,6 +327,12 @@ func htmlStaticReport(report staticanalysis.Result, files []htmlReviewFile, newP
 	for _, file := range report.Coverage {
 		if file.Reason != "" {
 			data.Limitations = append(data.Limitations, htmlStaticLimitation{Path: file.Path, Reason: file.Reason})
+		}
+		for _, rule := range file.Rules {
+			if rule.Reason != "" && rule.Status != "not_applicable" {
+				data.Limitations = append(data.Limitations, htmlStaticLimitation{Path: file.Path,
+					Rule: string(rule.RuleID), Reason: rule.Reason, EvidenceLimited: rule.EvidenceLimited})
+			}
 		}
 	}
 	return data

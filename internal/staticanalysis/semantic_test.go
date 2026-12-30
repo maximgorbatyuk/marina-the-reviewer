@@ -97,7 +97,7 @@ func TestStaticGoShadowedErrorBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := selection.Analyze(t.Context(), DefaultPolicy())
-	if err != nil || result.Status != Partial || len(result.Findings) != 0 || result.Coverage[0].Reason != "go_package_error_binding_shadowed" {
+	if err != nil || result.Status != Complete || len(result.Findings) != 0 {
 		t.Fatalf("shadowed package type has incorrect error evidence: %+v (%v)", result, err)
 	}
 }
@@ -136,5 +136,27 @@ func localProof(x bool) int {
 	result, err := selection.Analyze(t.Context(), DefaultPolicy())
 	if err != nil || len(result.Findings) != 1 || result.Findings[0].RuleID != UnnecessaryElse || result.Findings[0].Symbol != "localProof" {
 		t.Fatalf("shadowed predeclared names or ordered writes changed proof: %+v (%v)", result.Findings, err)
+	}
+}
+
+func TestGoLocalConstantsAndUnusedVariables(t *testing.T) {
+	for _, tc := range []struct{ name, initializer string }{
+		{"constant", "const x = 1"},
+		{"iota", "const (x = iota; y)"},
+		{"variable", "var x = 1"},
+		{"short declaration", "x := 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := "package sample\nfunc f() int { " + tc.initializer + "; return x }\n"
+			result := pinnedStructuralResult(t, nil, map[string]string{"sample.go": code}, DefaultPolicy())
+			if result.Status != Complete || len(result.Findings) != 0 {
+				t.Fatalf("status %s, findings %+v", result.Status, result.Findings)
+			}
+			head := "package sample\nfunc f() int { " + tc.initializer + "; var unused int; return x }\n"
+			result = pinnedStructuralResult(t, map[string]string{"sample.go": code}, map[string]string{"sample.go": head}, DefaultPolicy())
+			if result.Status != Complete || len(result.Findings) != 1 || result.Findings[0].RuleID != UnusedVariable {
+				t.Fatalf("status %s, findings %+v, coverage %+v", result.Status, result.Findings, result.Coverage)
+			}
+		})
 	}
 }

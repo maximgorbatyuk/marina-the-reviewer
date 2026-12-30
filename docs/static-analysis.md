@@ -51,6 +51,7 @@ max_file_lines = 400
 max_methods_per_type = 16
 max_function_lines = 50
 duplicate_code_blocks = 12
+min_duplicate_string_length = 4
 allowed_magic_numbers = [-1, 0, 1, 100]
 exclude_path_prefixes = ["third_party"]
 enabled.magic_number = true
@@ -67,6 +68,19 @@ Use the lowercase rule ID as the key. Numeric rule keys set thresholds, and
 tables override global rule settings and the numeric allowlist. In the example,
 a new Go function with 55 significant lines is within its limit of 65, while a
 new Java function of the same length exceeds the shared limit of 50.
+
+The repeated string rule defaults to three occurrences, a minimum of four
+decoded Unicode code points, and `info` severity. Set
+`min_duplicate_string_length = 0` to allow any nonempty string. The setting
+accepts integers from 0 to 2147483647, with the same global and language
+overrides as other thresholds. To restore the previous policy in a new review,
+set these values at the root of the TOML file.
+
+```toml
+duplicate_string_literals = 2
+min_duplicate_string_length = 0
+severity.duplicate_string_literals = "warning"
+```
 
 The default numeric allowlist is `[-1, 0, 1]`. The source-scope settings are
 global. `include_generated = true` includes files with recognized generated
@@ -97,10 +111,21 @@ the static stage without reading its TOML. Run `marinadoreview capabilities
 
 All six languages use bundled syntax parsers for structural checks. If source is
 missing, binary, too large, external LFS content, or invalid for the parser,
-coverage records the reason. Missing type information, ambiguous changes, and
-exhausted analysis budgets can limit individual rules. Readable text can still
-receive formatting checks after a parser failure. Syntax tokens keep words
-like `if` in comments and string literals out of complexity counts.
+coverage records the reason. Ambiguous changes and exhausted analysis budgets
+can also limit individual rules. An ambiguous line replacement limits only
+the formatting checks whose outcome depends on that replacement. If the
+source of a matched cross-file move exceeds the line budget, the moved region
+is uncertain and independent changes elsewhere in the destination remain
+checkable. The final newline can be checked even when the file exceeds the
+line comparison budget.
+
+Dynamic JavaScript parameters can leave individual facts unverified. Coverage
+that depends on a missing fact records a reason for the affected rule.
+
+Readable text can receive formatting checks after a parser failure. Syntax
+tokens keep words like `if` in comments and string literals out of complexity counts.
+The branch rules also check executable initializers and module statements.
+These regions do not add functions or methods to structural metrics.
 
 The analyzer reads pinned Git objects and can use bounded unchanged source from
 the same revisions as context. It leaves the reviewed repository untouched and
@@ -109,11 +134,39 @@ fetch operations. For more on the AI source-selection stage, see
 [Go analysis](go-analysis.md), [Go Git diff to AI input](go-diff-to-ai.md), and
 [Java Git diff to AI input](java-diff-to-ai.md).
 
+### Go package evidence
+
+The Go checks build separate views of Base and Head from pinned sources.
+They use declarations from eligible files in the same directory and package,
+including unchanged context, and can resolve imports within the same pinned Go
+module using its `go.mod`. Package checks are bounded by source size, package
+size, and import depth.
+
+Regular files use regular package declarations. Same-package `_test.go`
+files can use both regular and test declarations. Tests declared in a
+different package have their own package scope. Imports use the regular
+package. Go files whose names start with a dot or underscore use file-local
+package evidence. Files with a recognized `//go:build` or `// +build`
+directive or a platform filename suffix remain eligible for source checks. The unconditional
+package view omits these files and generated files excluded by policy. A rule
+can record uncertainty when one of these files can change a binding it uses.
+
+Discarded result types, boolean parameter types, referenced types, and
+dependencies can require evidence from an import. When pinned module metadata
+and the binding trace an unresolved fact to an external import, the affected
+rule can record `evidenceLimited: true` and the review can still complete.
+A discarded result with an unresolved local call operand still has a
+technical coverage gap. Known types can establish a violation even when other
+types are external. An uncertain Base count cannot prove growth. Missing
+pinned source or module metadata, ambiguous or unresolved local bindings, and
+exhausted budgets can make the result `partial` when the comparison depends on
+the missing evidence.
+
 ## Rule reference
 
 Enabled rules use the defaults below. Formatting rules, `UNUSED_VARIABLE`,
-`UNUSED_IMPORT`, `REDUNDANT_BOOLEAN_COMPARISON`, `UNNECESSARY_ELSE`, and
-`TODO_FIXME` default to `info`. Other enabled rules default to `warning`.
+`UNUSED_IMPORT`, `REDUNDANT_BOOLEAN_COMPARISON`, `UNNECESSARY_ELSE`,
+`DUPLICATE_STRING_LITERALS`, and `TODO_FIXME` default to `info`. Other enabled rules default to `warning`.
 `NAMING_CONVENTION`, `MAGIC_NUMBER`, and `COMMENTED_OUT_CODE` are opt-in
 rules with a default severity of `info`.
 
@@ -160,7 +213,7 @@ For example, a minimum of 10 significant lines reports new matching blocks of
 | `DUPLICATE_METHODS` | — | Different functions or methods with the same nonempty body, regardless of name or body length. |
 | `DUPLICATE_CONDITIONS` | — | A condition that repeats an earlier stable condition in the same `if / else if` chain. |
 | `IDENTICAL_BRANCHES` | — | Nonempty branches of the same `if / else if / else` chain with matching bodies. |
-| `DUPLICATE_STRING_LITERALS` | 2 occurrences | The same nonempty string value in the available sources for one language and one revision. Comments and import paths are excluded. |
+| `DUPLICATE_STRING_LITERALS` | 3 occurrences | The same decoded string of at least four code points in the available sources for one language and one revision. Comments and import paths are excluded. |
 | `DUPLICATE_SWITCH_CASES` | — | Separate branches in one switch or equivalent selection with matching nonempty bodies. |
 
 ### Potential errors and simplifications
@@ -264,6 +317,14 @@ for code matches. Names, operators, and literal spellings can distinguish code
 fragments. The string-literal rule compares decoded values where the parser can
 establish them.
 
+Duplicate checks can reuse the token index for unchanged sources shared by Base
+and Head. They bound the number of indexed tokens and candidate comparisons.
+When an unchanged Go context file fails to parse, a bounded lexical scan can
+rule out a match for individual duplicate rules and Head files. It checks for
+possible token sequences or decoded strings. A reported match still requires
+parsed evidence. A possible match in the unparsed file or unfinished work
+retains a coverage limitation for the affected check.
+
 A condition can match any earlier stable condition in its chain. For example,
 `if (a) … else if (b) … else if (a) …` reports the final condition when its
 value is provably stable. A call such as `next()` can return a different value
@@ -300,20 +361,27 @@ beyond the limit, the report shows the complexity increase.
 Other rules report newly observed issues. If a file retains one `TODO` and
 adds another, the report shows the added marker. A removed duplicate does not
 cancel a separately added copy. Line shifts, renames, and confirmed moves of
-unchanged code preserve lineage. Deleted code cannot produce a Head finding.
-When the old source is missing or a match is ambiguous, the report records a
-coverage limitation. Findings use the path and source ranges from Head.
+unchanged code preserve lineage, including formatting inside a confirmed
+cross-file move. A copy is checked at its new location. Final-newline checks
+apply to each file. Deleted code cannot produce a Head finding.
+A missing old source or an ambiguous match can limit checks that depend on
+that comparison. Findings use the path and source ranges from Head.
 
 ## Read the report
 
 The native report includes the pinned revisions, effective policy, findings,
-and file and rule coverage. A finding includes its rule ID, severity, path,
+and file and rule coverage. When a new review applies policy, the report
+sets `policyApplied` and records the effective policy even if all eligible
+sources are excluded or unavailable. Diffs without eligible sources skip policy
+loading. A finding includes its rule ID, severity, path,
 range, and declaration when available. Numeric findings include a minimum or
 maximum threshold and a Head measurement. Rules with a comparable Base
 measurement can also show that value and its delta. Duplication findings can
 include a related source range.
 
-HTML and terminal reports group findings by file and declaration. A typical
+HTML and terminal reports group findings by file and declaration. They group
+repeated strings by match and show the occurrence count and available
+positions. JSON retains the individual findings and related ranges. A typical
 group contains the following measurements.
 
 ```text
@@ -327,7 +395,8 @@ OrderService.java
 
 Coverage distinguishes checked, limited, and skipped files. Rule coverage also
 identifies disabled and inapplicable checks. A `partial` result can contain
-confirmed findings alongside explicit limitations. Repeating a scan with the
+confirmed findings alongside technical limitations such as unavailable source,
+invalid syntax, or exhausted budgets. Repeating a scan with the
 same source and policy gives the same findings and order.
 
 | Exit code | Meaning |

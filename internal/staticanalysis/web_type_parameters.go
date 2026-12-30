@@ -15,12 +15,12 @@ const (
 	webNonBoolean
 )
 
-func (m *webTypeCollector) booleanParameters(node transit.Node, path webTypePath) (int, int, []booleanParameterReference) {
+func (m *webTypeCollector) booleanParameters(node transit.Node, path webTypePath) (int, int, int, []booleanParameterReference) {
 	var docs map[string]string
 	if !m.typed {
 		docs = m.parameterDocTypes(node)
 	}
-	var boolean, unknown int
+	var boolean, unknown, dynamic int
 	var references []booleanParameterReference
 	classify := func(parameter transit.Node) {
 		if webTrivia(parameter.Kind()) || m.ctx.Err() != nil {
@@ -45,7 +45,13 @@ func (m *webTypeCollector) booleanParameters(node transit.Node, path webTypePath
 				kind = webBooleanUnknown
 			}
 		} else if declared := docs[webParameterName(m.source, parameter)]; declared != "" {
-			kind = m.booleanNamed(declared, path.scope, 0)
+			if declared == "any" || declared == "unknown" {
+				dynamic++
+			} else {
+				kind = m.booleanNamed(declared, path.scope, 0)
+			}
+		} else if !m.typed {
+			dynamic++
 		}
 		switch kind {
 		case webBoolean:
@@ -61,7 +67,7 @@ func (m *webTypeCollector) booleanParameters(node transit.Node, path webTypePath
 	} else if parameter, ok := node.ChildByFieldName("parameter"); ok {
 		classify(parameter)
 	}
-	return boolean, unknown, references
+	return boolean, unknown, dynamic, references
 }
 
 func (m *webTypeCollector) booleanImport(node transit.Node, scope *webTypeScope, depth int) string {

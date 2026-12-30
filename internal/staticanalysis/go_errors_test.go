@@ -90,8 +90,8 @@ func unknown() error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != Partial || len(result.Findings) != 8 {
-		t.Fatalf("expected eight proved discarded errors and partial coverage, got %s %+v", result.Status, result.Findings)
+	if result.Status != Complete || len(result.Findings) != 8 {
+		t.Fatalf("expected eight proved discarded errors and complete coverage, got %s %+v", result.Status, result.Findings)
 	}
 	lines := strings.Split(headSource, "\n")
 	for _, finding := range result.Findings {
@@ -101,7 +101,7 @@ func unknown() error {
 		}
 	}
 	for _, rule := range result.Coverage[0].Rules {
-		if rule.RuleID == ignored && (rule.Status != "violation" || rule.Reason != "ignored_error_result_unverified") {
+		if rule.RuleID == ignored && (rule.Status != "violation" || rule.Reason != externalGoErrorType || !rule.EvidenceLimited) {
 			t.Errorf("unknown call coverage was not kept: %+v", rule)
 		}
 	}
@@ -132,7 +132,7 @@ func TestStaticGoPinnedDiscardDeltas(t *testing.T) {
 		policy.Rules[Go][id] = setting
 	}
 	report, err := selection.Analyze(t.Context(), policy)
-	if err != nil || report.Status != Partial || len(report.Findings) != 2 || report.CheckedFiles != 1 {
+	if err != nil || report.Status != Complete || len(report.Findings) != 2 || report.CheckedFiles != 1 {
 		t.Fatalf("expected two proved errors and an unresolved call, got %s %+v (%v)", report.Status, report.Findings, err)
 	}
 	for i, finding := range report.Findings {
