@@ -393,4 +393,6 @@ go run scripts/generate_schemas.go
 
 The reliability checks also cover HTTP body closure, SQL row closure and iteration errors, wrapped error handling, context-aware operations, nested context lifetimes, duration arithmetic, host and port formatting, compiler directives, and bidirectional Unicode controls. `errcheck` checks type assertions; `govet` also checks error comparisons through reflection and impossible nil conditions. `nolint` directives must name the linter and explain the reason; `revive` disable directives must also name the rule and explain the reason. The standard `revive` rules remain enabled.
 
+Run `make test-static-probes` from a Git checkout to repeat the standalone parser and TOML experiments in [testdata/static-analysis-probes](testdata/static-analysis-probes). Each probe uses its own pinned Go module. The malformed language samples exercise parser recovery. This development suite is excluded from the CLI build and release source archive.
+
 Tests use synthetic fixtures, temporary Git repositories and local fake AI servers. No token, paid request, Marina service or database is needed. See [RELEASING.md](RELEASING.md) for publication. MIT license: [LICENSE](LICENSE).

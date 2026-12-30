@@ -1,0 +1,51 @@
+package review
+
+import (
+	"context"
+	"os"
+	"testing"
+)
+
+func TestIterationZeroLexicalProbe(t *testing.T) {
+	for _, path := range []string{"Example.java", "Bad.java", "Unicode.java", "Escaped.java"} {
+		data, err := os.ReadFile("../../../fixtures/" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := SourceSnapshot{Path: path, Content: string(data)}
+		for _, selection := range []int{1, 2} {
+			current, err := (javaSourceAnalyzer{selection}).parse(context.Background(), source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s selection=%d symbols=%d limitations=%v", path, selection, len(current.symbols), current.limitations)
+			for _, symbol := range current.symbols {
+				node := symbol.node
+				t.Logf("   %s signature=%q lines=%d..%d", node.Name, node.Signature, node.StartLine, node.EndLine)
+			}
+		}
+	}
+}
+
+func BenchmarkIterationZeroLexicalProbe(b *testing.B) {
+	data, err := os.ReadFile("../../../fixtures/Example.java")
+	if err != nil {
+		b.Fatal(err)
+	}
+	source := SourceSnapshot{Path: "Example.java", Content: string(data)}
+	for _, selection := range []int{1, 2} {
+		name := "v1"
+		if selection == 2 {
+			name = "v2"
+		}
+		b.Run(name, func(b *testing.B) {
+			b.SetBytes(int64(len(source.Content)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := (javaSourceAnalyzer{selection}).parse(context.Background(), source); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

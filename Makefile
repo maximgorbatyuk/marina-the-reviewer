@@ -1,4 +1,4 @@
-.PHONY: build test lint-config lint fmt verify snapshot
+.PHONY: build test test-static-probes lint-config lint fmt verify snapshot
 
 GOLANGCI_LINT ?= golangci-lint
 
@@ -8,6 +8,11 @@ build: lint
 test:
 	go test ./...
 	python3 -m unittest discover -s scripts -p 'test_*.py'
+
+test-static-probes:
+	set -e; for probe in gotreesitter java-csharp toml transit; do \
+		GOWORK=off CGO_ENABLED=0 go -C "testdata/static-analysis-probes/$$probe" test -mod=readonly ./...; \
+	done
 
 lint-config:
 	$(GOLANGCI_LINT) config verify --config .golangci.yml
