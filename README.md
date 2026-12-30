@@ -192,9 +192,9 @@ The run directory and result can contain source code; store them in a private lo
 | `--mode ai` | Run AI review only. |
 
 Native `review`, `run` and `review --artifacts-dir` publish one unversioned
-`ReviewResult`. Without `--output` or with `--output -`, it goes to stdout.
-For the schema, field mapping and examples, see the [native JSON contract](docs/review-result.md).
-Use `compat export` when a consumer needs the Marina exchange document.
+`ReviewResult`. Use `--output result.json` to save it, or omit `--output` to
+read it from stdout. For artifact-backed reviews, read the separate
+`bundle.json` for content references.
 
 `--base` identifies the target tip. The CLI compares its merge-base with the pinned head and retains both comparison base and target tip. Update local refs before review if needed. The CLI uses locally available Git objects.
 
@@ -250,6 +250,26 @@ If `state.json` is missing and the directory still contains its saved plan or ev
 Use `plan --mode all --input snapshot.json` to save the static report and its decision in a native plan alongside the AI batches. Later `run` calls use the saved decision and policy. The default `plan` command continues to create AI plans.
 
 Source, prompt, routing and budgets are fixed in a plan. Use `plan --input plan.json ...` to change them. `run` accepts credential overrides but rejects provider/model/routing/prompt/budget overrides. Changing the endpoint does not implicitly reuse its old token.
+
+### Read the JSON result
+
+The three top-level arrays, `staticFindings`, `aiFindings`, and
+`securityFindings`, all contain the same `Finding` structure. Read
+`location.base` and `location.head` for source positions, `measurement` for
+static metrics, and `evidence` for accepted AI quotes and positions.
+
+```sh
+jq '{mode, status, aiReason, staticFindings, aiFindings, securityFindings,
+     staticCoverage: .static.coverage, aiComplete: .ai.result.isComplete,
+     securityCoverage}' result.json
+```
+
+`null` means data is unavailable or inapplicable. `[]` means the array is
+empty. If `ai` is null, use `aiReason` and the exit code to understand the
+outcome. Security checks currently report `securityCoverage.status` as
+`skipped`. Use `compat export` when a consumer needs the Marina exchange
+document. See the [native JSON contract](docs/review-result.md) for the schema,
+full examples and migration paths.
 
 ### Execution archives
 

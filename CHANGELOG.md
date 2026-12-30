@@ -1,14 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
 - Publish one unversioned native `ReviewResult` from review and run, including artifact-backed reviews. Static and AI findings use the same shape, with explicit nulls and empty arrays.
 - Read the unified AI result in `compat export` without a format selector. Artifact consumers continue to read `bundle.json`. Native result consumers migrate to the unified schema.
-
-## 0.4.1
-
 - Write one `invocation.json` in every review bundle. Bind both AI invocation hashes in `all` mode to that file so Marina can import bundles with static findings.
 - Preserve invocation metadata during export and resume, including reviews stopped before AI.
+- Document how to read unified findings and coverage in the CLI guide and the bundled review skill.
 
 ## 0.4.0
 

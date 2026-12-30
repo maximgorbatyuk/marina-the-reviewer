@@ -113,6 +113,18 @@ Use `finding.review?.inlineEligible ?? null` to keep an actual false.
 If a review fails before it has a result to publish, inspect the exit code and
 stderr.
 
+To check an installed CLI before starting a review, read `nativeReviewResult`
+from its capabilities. The `modes` array lists the modes that use the single
+native result contract.
+
+```sh
+marinadoreview capabilities --json | jq '.nativeReviewResult'
+```
+
+Read the overall `status` alongside `static.status`, `static.coverage`, and
+`ai.result.isComplete` where available. For example, a combined run can
+retain static findings after `aiReason` reports a stop before AI.
+
 Use `compat export --input result.json --output marina-result.json` for the
 Marina exchange protocol. The converter reads the AI aggregate and findings.
 It reports an error if required data cannot be reconstructed, such as a

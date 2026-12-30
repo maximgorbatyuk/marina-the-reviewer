@@ -9,7 +9,8 @@ The bundle uses model protocol 3 and validation policy 2. The
 marinadoreview review --repo ./objects.git \
   --base-sha BASE --start-sha START --head-sha HEAD \
   --config provider.json --no-fallback --system-prompt-file policy.txt \
-  --task-file task.json --artifacts-dir ./review-bundle
+  --task-file task.json --artifacts-dir ./review-bundle \
+  --output ./review-result.json
 marinadoreview archive --artifacts-dir ./review-bundle
 marinadoreview archive --artifacts-dir ./review-bundle --export-dir ./exported-bundle
 ```
@@ -17,11 +18,11 @@ marinadoreview archive --artifacts-dir ./review-bundle --export-dir ./exported-b
 The first command performs preparation, analysis, planning, inference, validation
 and aggregation in one process. It writes `bundle.json`, `invocation.json`,
 a physical `plan.json`, immutable `content/` parts and private `execution/`
-checkpoints. The command publishes the native `ReviewResult` to stdout or to
-the requested `--output` file. Read `bundle.json` inside the artifact directory
-for the manifest and content references. `archive --artifacts-dir` still
-prints the manifest. Standard error contains safe phase records with wall and
-CPU times.
+checkpoints. Read `review-result.json` for `staticFindings`, `aiFindings`,
+and stage coverage. Omit `--output` to read the same native `ReviewResult`
+from stdout. Read `review-bundle/bundle.json` for the manifest and content
+references. `archive --artifacts-dir` prints that manifest. Standard error
+contains safe phase records with wall and CPU times.
 
 ## Local analysis
 

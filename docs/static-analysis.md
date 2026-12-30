@@ -372,13 +372,16 @@ that comparison. Findings use the path and source ranges from Head.
 
 The native result exposes pinned commits in `revision`, findings in
 `staticFindings` and file and rule coverage in `static.coverage`. When a new
-review applies policy, it sets `static.policyApplied` and records the effective policy even if all eligible
-sources are excluded or unavailable. Diffs without eligible sources skip policy
-loading. A finding includes its rule ID, severity, path,
-range, and declaration when available. Numeric findings include a minimum or
-maximum threshold and a Head measurement. Rules with a comparable Base
-measurement can also show that value and its delta. Duplication findings can
-include a related source range.
+review applies policy, it sets `static.policyApplied` and records the effective
+policy even if all eligible sources are excluded or unavailable. Diffs without
+eligible sources skip policy loading.
+
+Use `location.path` and `location.head.range` to display a finding in Head.
+`symbol` describes the associated declaration when available.
+`measurement.head` and `measurement.threshold` hold a numeric finding's
+measured value and limit. Rules with a comparable Base measurement can also
+report `measurement.base` and `measurement.delta`. Duplication findings can
+include related positions under `location.related`.
 
 HTML and terminal reports group findings by file and declaration. They group
 repeated strings by match and show the occurrence count and available
