@@ -1,6 +1,6 @@
 # marina-the-reviewer
 
-`marinadoreview` prepares source code, runs an AI code and architecture review, and validates the answer against the supplied source. It is a standalone Go CLI with an interactive terminal interface and OpenAI-compatible and Anthropic HTTP backends.
+`marinadoreview` is a standalone CLI for offline static analysis and AI-assisted code and architecture review. Its static analyzer checks code size, complexity, duplication, formatting, and language-specific issues. AI reviews use configured OpenAI-compatible or Anthropic backends and validate findings against the supplied source. The CLI also provides an interactive terminal interface.
 
 It reads pinned Git objects. It does not fetch, change branches, run repository hooks or build scripts, or post comments to a hosting service.
 
@@ -185,21 +185,40 @@ The run directory and result can contain source code; store them in a private lo
 
 ## Review a change
 
+| Mode | Behavior | Native JSON result |
+| --- | --- | --- |
+| `--mode static` | Run offline checks on pinned Git changes. | `StaticReviewResult` |
+| `--mode all` | Run static analysis before AI review. This is the native default. | `CombinedReviewResult` |
+| `--mode ai` | Run AI review only. | `ReviewResult` |
+
+`--format marina-v3` uses the AI-only workflow.
+
+`--base` identifies the target tip. The CLI compares its merge-base with the pinned head and retains both comparison base and target tip. Update local refs before review if needed. The CLI uses locally available Git objects.
+
+### Run static analysis offline
+
 ```sh
-marinadoreview review --repo . --base origin/dev --head HEAD \
-  --profile cloud --fallback-profile backup \
-  --run-dir ./review-run/my-change --output result.json
+marinadoreview review --mode static --repo . --base origin/dev --head HEAD \
+  --output static-review.json
 ```
 
-`--base` identifies the target tip. The CLI compares its merge-base with the pinned head and retains both comparison base and target tip. Update local refs before review if needed; no fetch runs automatically.
+The offline command requires Git and the pinned source objects. Run `marinadoreview capabilities --json` for the installed version's supported languages and rules. Read `coverage` alongside `findings` to see which files and rules were checked or limited.
 
-Native `review` defaults to `--mode all`. It checks the pinned source locally before asking the AI provider and writes `CombinedReviewResult` with a `static` report and the available `ai` result. `--mode static` runs offline and returns `StaticReviewResult`. Use `--mode ai` for the standalone `ReviewResult` format. `--format marina-v3` defaults to `ai`.
-
-New static passes read `.marinadoreview/config.toml` in the working directory. `review --help` prints an example with built-in settings. `--stop-before-ai-on warning` stops an `all` review before provider setup when a local finding reaches that severity. `--fail-on` checks the final findings after execution.
+New static passes read `.marinadoreview/config.toml` from the command's working directory. Absent settings use the built-in defaults. Run `review --help` for a configuration example.
 
 Source comments can produce informational `TODO_FIXME` findings. Enable the naming, magic-number, and commented-code rules through the `enabled` table. Set `allowed_magic_numbers` globally or per language. Static analysis skips recognized generated headers and files under `vendor` or `node_modules` by default. Use `include_generated`, `include_vendor`, and `exclude_path_prefixes` to adjust that scope.
 
 For the complete rule catalog, configuration examples, and coverage details, see the [static analysis guide](docs/static-analysis.md).
+
+### Combine static and AI review
+
+```sh
+marinadoreview review --mode all --repo . --base origin/dev --head HEAD \
+  --profile cloud --fallback-profile backup \
+  --run-dir ./review-run/my-change --output result.json
+```
+
+The combined result includes the static report and any available AI result. Add `--stop-before-ai-on warning` to stop before provider setup when a local finding reaches that severity. `--fail-on` checks the final findings after execution.
 
 Add `--with-ui` to `review` to save an HTML report with the unified diff and the available static and validated AI findings. The CLI writes `tmp/<unix-timestamp>_<random-number>_marinadoreview_report.html` under the directory where you started the command, prints the absolute path to stderr, and opens the file in your default browser. You can reopen it offline from that path. If the browser cannot start, the HTML file is still available.
 

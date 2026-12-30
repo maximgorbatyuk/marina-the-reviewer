@@ -1,13 +1,14 @@
 # Agent instructions
 
 - Start responses to Maxim with `Maxim`.
-- This repository builds a Go CLI named `marinadoreview`. The parent directory's Rust conventions do not apply.
+- This repository builds `marinadoreview`, a Go CLI for offline static analysis and AI-assisted code review. The parent directory's Rust conventions do not apply.
 - Use `rtk` for local shell commands. Use `rtk proxy` for commands without a dedicated wrapper. Public scripts and workflows do not require RTK.
 - Work on `codex/` branches. Do not commit on `main`, `master`, `stage`, or `dev`. Use conventional commit messages in Simplified Technical English, with no agent attribution.
 - Before code changes, state the scope in three to five bullets. Use tests to establish behavior before implementation. Run the full Go test suite and build after code changes.
 - Keep the CLI independent of Marina. Read source contracts from `/Users/maximgorbatyuk/projects/petrel/petrel-infrastructure/gitlab-ai` only. Do not edit that checkout, its tests, configuration, database, or service.
 - Git preparation reads pinned objects. Do not change the reviewed repository, run its hooks, filters or build scripts, or fetch automatically.
-- Follow the documented rule, configuration, and coverage contracts for [static analysis](docs/static-analysis.md).
+- Run `marinadoreview review --mode static` for an offline analysis of pinned changes. Native `review` defaults to `--mode all` and runs static analysis before AI.
+- New static passes load `.marinadoreview/config.toml` from the invocation directory. Use `capabilities --json` to check the installed CLI's support, and read findings together with file and rule coverage. Follow the documented contracts. [Static analysis](docs/static-analysis.md)
 - Tests use temporary repositories and local fake HTTP servers. Do not use real credentials, databases, or paid AI requests in the default suite.
 - Keep credentials out of plans, results, journals, diagnostics and fixtures. Redact them before logging errors.
 - Plans are local work files. Do not commit plans or reference them from source comments or permanent documentation.
