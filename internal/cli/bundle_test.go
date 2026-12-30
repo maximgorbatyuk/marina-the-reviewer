@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -104,6 +105,10 @@ func TestBundleReviewUsesOneCommandAndNeverRepeatsCompletedInference(t *testing.
 		var output, diagnostic bytes.Buffer
 		if code := Run(arguments, &bytes.Buffer{}, &output, &diagnostic); code != 0 {
 			t.Fatalf("exit %d: %s", code, diagnostic.String())
+		}
+		if arguments[0] == "review" {
+			decodeNativeTest(t, output.Bytes())
+			return readBundleManifestTest(t, arguments[slices.Index(arguments, "--artifacts-dir")+1])
 		}
 		var result engine.ArtifactBundle
 		if err := json.Unmarshal(output.Bytes(), &result); err != nil {

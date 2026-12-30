@@ -185,13 +185,16 @@ The run directory and result can contain source code; store them in a private lo
 
 ## Review a change
 
-| Mode | Behavior | Native JSON result |
-| --- | --- | --- |
-| `--mode static` | Run offline checks on pinned Git changes. | `StaticReviewResult` |
-| `--mode all` | Run static analysis before AI review. This is the native default. | `CombinedReviewResult` |
-| `--mode ai` | Run AI review only. | `ReviewResult` |
+| Mode | Behavior |
+| --- | --- |
+| `--mode static` | Run offline checks on pinned Git changes. |
+| `--mode all` | Run static analysis before AI review. This is the native default. |
+| `--mode ai` | Run AI review only. |
 
-`--format marina-v3` uses the AI-only workflow.
+Native `review`, `run` and `review --artifacts-dir` publish one unversioned
+`ReviewResult`. Without `--output` or with `--output -`, it goes to stdout.
+For the schema, field mapping and examples, see the [native JSON contract](docs/review-result.md).
+Use `compat export` when a consumer needs the Marina exchange document.
 
 `--base` identifies the target tip. The CLI compares its merge-base with the pinned head and retains both comparison base and target tip. Update local refs before review if needed. The CLI uses locally available Git objects.
 
@@ -202,7 +205,7 @@ marinadoreview review --mode static --repo . --base origin/dev --head HEAD \
   --output static-review.json
 ```
 
-The offline command requires Git and the pinned source objects. Run `marinadoreview capabilities --json` for the installed version's supported languages and rules. Read `coverage` alongside `findings` to see which files and rules were checked or limited.
+The offline command requires Git and the pinned source objects. Run `marinadoreview capabilities --json` for supported languages and rules. Read `static.coverage` alongside `staticFindings` to see which files and rules were checked or limited.
 
 New static passes read `.marinadoreview/config.toml` from the command's working directory. Absent settings use the built-in defaults. Run `review --help` for a configuration example.
 
@@ -218,7 +221,7 @@ marinadoreview review --mode all --repo . --base origin/dev --head HEAD \
   --run-dir ./review-run/my-change --output result.json
 ```
 
-The combined result includes the static report and any available AI result. Add `--stop-before-ai-on warning` to stop before provider setup when a local finding reaches that severity. `--fail-on` checks the final findings after execution.
+The result contains both stages when available. Add `--stop-before-ai-on warning` to stop before provider setup when a local finding reaches that severity. `--fail-on` checks the final findings after execution.
 
 Add `--with-ui` to `review` to save an HTML report with the unified diff and the available static and validated AI findings. The CLI writes `tmp/<unix-timestamp>_<random-number>_marinadoreview_report.html` under the directory where you started the command, prints the absolute path to stderr, and opens the file in your default browser. You can reopen it offline from that path. If the browser cannot start, the HTML file is still available.
 
@@ -255,7 +258,7 @@ For a single full command with public shared artifacts and safe resume, use
 stores the shared graph once and uses verified parts for large source and audit
 data. Legacy commands and version 1 archives remain supported.
 
-An integration can retain the native result and a separate versioned execution archive:
+An integration can retain the native result and a separate execution archive.
 
 ```sh
 marinadoreview run --input plan.json --run-dir ./review-run/my-change \
@@ -263,13 +266,13 @@ marinadoreview run --input plan.json --run-dir ./review-run/my-change \
 marinadoreview archive --run-dir ./review-run/my-change --output recovered-archive.json
 ```
 
-`capabilities --json` reports `executionArchiveVersion: 1`. The archive has kind `ReviewExecutionArchive` and includes the native result, source commit IDs, the semantic plan hash, the SHA-256 of the saved `plan.json` bytes, work lineage, prepared inputs, candidate audit and each attempt. Attempts include a physical request ID shared with token statistics, the actual HTTP request and response payloads, model output as a string, usage, finish reason and safe diagnostics. Invalid or truncated model text remains a string. Credentials are redacted, including JSON-escaped values. HTTP bodies are read without an application size cutoff. `responsePayloadTruncated` marks a response that the transport did not finish reading; every received byte is retained. Archive and run-state document size limits still apply.
+`capabilities --json` reports `executionArchiveVersion: 1`. The archive has kind `ReviewExecutionArchive` and includes the stored AI result, source commit IDs, the semantic plan hash, the SHA-256 of the saved `plan.json` bytes, work lineage, prepared inputs, candidate audit and each attempt. Attempts include a physical request ID shared with token statistics, the actual HTTP request and response payloads, model output as a string, usage, finish reason and safe diagnostics. Invalid or truncated model text remains a string. Credentials are redacted, including JSON-escaped values. HTTP bodies are read without an application size cutoff. `responsePayloadTruncated` marks a response that the transport did not finish reading; every received byte is retained. Archive and run-state document size limits still apply.
 
 Combined execution archives include `reviewStatus` for the overall review. The archive's `status` continues to describe AI execution. An archive with complete AI execution and partial static coverage has `status: "complete"` and `reviewStatus: "partial"`.
 
-The `archive` command reads a saved run without provider configuration or an AI request. It requires the run to be unlocked and rejects a changed plan or corrupt state. It can recover the native result when `result.json` was not written. A request interrupted before its final state was saved is reported as `unknown`; export does not retry it. Use the same saved plan and run directory to resume execution. Running `review` again creates a new plan and new review IDs.
+The `archive` command reads a saved run without provider configuration or an AI request. It requires the run to be unlocked and rejects a changed plan or corrupt state. It retains the stored result if publishing `result.json` failed. A request interrupted before its final state was saved appears as `unknown` during export. Use the same saved plan and run directory to resume execution. Running `review` again creates a new plan and new review IDs.
 
-Archives and run state are private files with a 128 MiB limit. Snapshots, plans, inputs and native results keep the 64 MiB document limit. An oversized archive fails explicitly and preserves an existing output file. Report, event and archive destinations must be separate from their inputs and private state files. Keep the plan and run directory for recovery. Runs made before archive support can still resume, but export fails if an earlier attempt has no captured archive data. The existing native `ReviewResult` format and `marina-v3` export remain unchanged.
+Archives and run state are private files with a 128 MiB limit. Snapshots, plans, inputs and native results have a 64 MiB document limit. An oversized archive fails explicitly and preserves an existing output file. Report, event and archive destinations must be separate from their inputs and private state files. Keep the plan and run directory for recovery. Runs made before archive support can still resume. Export requires captured archive data for each recorded attempt.
 
 Primary overrides are available for one-shot reviews:
 
@@ -341,7 +344,7 @@ marinadoreview plan --input snapshot.json --system-prompt-file policy.txt --outp
 
 ## Marina compatibility
 
-The baseline is Marina dev commit `acd37b498f1c9367b4044e8f9d5ad55b90617e59`, protocol v3, validation policy v2. Native documents include schema version, producer, baseline and schema digests.
+The [compatibility notes](docs/compatibility.md) identify the pinned Marina baseline and explain the exchange documents.
 
 Response schema validation supports working directories with spaces and Unicode.
 It uses an absolute in-memory resource identifier, so local schema references do
@@ -352,8 +355,9 @@ Offline validation accepts a `SignificantReviewPreparedBatch` plus raw model JSO
 
 ```sh
 marinadoreview validate --input prepared-batch.json --model-output model-output.json \
-  --format marina-v3 --run-id RUN_UUID --pass-id PASS_UUID --cluster-id CLUSTER_UUID \
+  --run-id RUN_UUID --pass-id PASS_UUID --cluster-id CLUSTER_UUID \
   --output validated.json
+marinadoreview compat export --input validated.json --output marina-result.json
 ```
 
 For `shared-review-document-v1`, provide its document explicitly:
@@ -362,12 +366,12 @@ For `shared-review-document-v1`, provide its document explicitly:
 marinadoreview compat import --input marina-batch.json --document marina-document.json \
   --output document.json
 marinadoreview plan --input document.json --profile cloud --output plan.json
-marinadoreview compat export --input result.json --format marina-v3 --output marina-result.json
+marinadoreview compat export --input result.json --output marina-result.json
 ```
 
 Import also accepts a bundle with `batch` or `plan` and `document`. It checks source, manifest and graph identity. It never follows artifact paths or reads a Marina database. Re-planning an imported document is explicit; local fallback defaults are not silently attached to an imported fixed request.
 
-`compat export --input plan.json --format marina-v3` exports a prepared plan; add `--batch 1` for a single prepared batch. Raw model archives and stored batch results round-trip through a labeled `MarinaArtifact` wrapper. Importing a stored result does not claim fresh source validation; `validate` performs that check with its prepared input.
+`compat export --input plan.json` exports a prepared plan. Add `--batch 1` for a single prepared batch. Raw model archives and stored batch results round-trip through a labeled `MarinaArtifact` wrapper. Use `validate` with the prepared input to perform source validation.
 
 Validation enforces exact checked-block coverage, evidence quotes/ranges/revisions, graph references, required source context, changed-line anchors and inline positions. Rejections and duplicate suppression remain in the candidate audit. Fingerprints and .NET GUID derivation preserve the baseline behavior. A complete review can still report defects.
 

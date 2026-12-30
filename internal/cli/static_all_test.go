@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/reviewoutput"
 )
 
 func staticLocalProvider(t *testing.T) (string, *atomic.Int32) {
@@ -66,7 +68,7 @@ func TestStaticAutomaticReviewRetainsStaticOnFailure(t *testing.T) {
 	pins := []string{"review", "--repo", repo, "--base", "HEAD^", "--no-fallback"}
 	code, out, _ := invokeStaticWorkflow(t, append(append([]string{}, pins...), "--config", filepath.Join(cwd, "missing.json"))...)
 	configFailure := readStaticCombinedTest(t, out)
-	if code != 2 || configFailure.AIReason != "provider_configuration_failed" || len(configFailure.Static.Findings) != 1 || len(configFailure.AI) != 0 {
+	if code != 2 || testValue(configFailure.AIReason) != "provider_configuration_failed" || len(configFailure.StaticFindings) != 1 || configFailure.AI != nil {
 		t.Fatalf("configuration failure: exit %d, result %+v", code, configFailure)
 	}
 	for _, tc := range []struct {
@@ -89,10 +91,10 @@ func TestStaticAutomaticReviewRetainsStaticOnFailure(t *testing.T) {
 			var out, stderr bytes.Buffer
 			code := RunContext(ctx, args, strings.NewReader(""), &out, &stderr)
 			result := readStaticCombinedTest(t, out.Bytes())
-			if code != tc.code || calls.Load() == 0 || len(result.Static.Findings) != 1 {
+			if code != tc.code || calls.Load() == 0 || len(result.StaticFindings) != 1 {
 				t.Fatalf("exit %d, requests %d, static %+v, stderr %q", code, calls.Load(), result.Static, stderr.String())
 			}
-			if tc.code == 130 && (result.AIReason != "canceled" || result.Status != "canceled") {
+			if tc.code == 130 && (testValue(result.AIReason) != "canceled" || result.Status != "canceled") {
 				t.Fatalf("unexpected cancellation status: %+v", result)
 			}
 		})
@@ -106,17 +108,11 @@ func invokeStaticWorkflow(t *testing.T, args ...string) (int, []byte, string) {
 	return code, out.Bytes(), stderr.String()
 }
 
-type staticCombinedTestResult struct {
-	Kind, Status, AIReason string
-	Static                 staticTestResult
-	AI                     json.RawMessage
-}
-
-func readStaticCombinedTest(t *testing.T, out []byte) staticCombinedTestResult {
+func readStaticCombinedTest(t *testing.T, out []byte) reviewoutput.Result {
 	t.Helper()
-	var result staticCombinedTestResult
-	if err := json.Unmarshal(out, &result); err != nil || result.Kind != "CombinedReviewResult" || result.Static.Kind != "StaticReviewResult" {
-		t.Fatalf("expected one combined native review: %v, kind %q, static kind %q", err, result.Kind, result.Static.Kind)
+	result := decodeNativeTest(t, out)
+	if result.Mode != "all" || result.Static == nil {
+		t.Fatalf("expected all-mode result with static metadata: %q", result.Mode)
 	}
 	return result
 }
@@ -133,7 +129,7 @@ func TestStaticAutomaticReview(t *testing.T) {
 		t.Fatalf("default review: exit %d, requests %d, stderr %q", code, calls.Load(), stderr)
 	}
 	first := readStaticCombinedTest(t, out)
-	if first.Status != "complete" || first.Static.CheckedFiles != 1 || len(first.Static.Findings) != 0 || len(first.AI) == 0 {
+	if first.Status != "complete" || first.Static.CheckedFiles != 1 || len(first.StaticFindings) != 0 || first.AI == nil {
 		t.Fatalf("unexpected default result: %+v", first.Static)
 	}
 	toml := writeStaticTestConfig(t, cwd, "max_line_length = 22\nseverity.max_line_length = 'warning'\n")
@@ -143,14 +139,14 @@ func TestStaticAutomaticReview(t *testing.T) {
 		t.Fatalf("stop before AI: exit %d, requests %d, stderr %q", code, calls.Load(), stderr)
 	}
 	stopped := readStaticCombinedTest(t, out)
-	if stopped.AIReason != "stopped_before_ai" || len(stopped.AI) != 0 || len(stopped.Static.Findings) == 0 {
+	if testValue(stopped.AIReason) != "stopped_before_ai" || stopped.AI != nil || len(stopped.StaticFindings) == 0 {
 		t.Fatalf("unexpected stopped result: %+v", stopped)
 	}
 	if _, err := os.Stat(stopDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stopped review created AI state: %v", err)
 	}
 	code, out, stderr = invokeStaticWorkflow(t, append(append([]string{}, args...), "--fail-on", "warning")...)
-	if code != 10 || calls.Load() != 2 || len(readStaticCombinedTest(t, out).AI) == 0 {
+	if code != 10 || calls.Load() != 2 || readStaticCombinedTest(t, out).AI == nil {
 		t.Fatalf("fail-on after execution: exit %d, requests %d, stderr %q", code, calls.Load(), stderr)
 	}
 	if err := os.WriteFile(toml, []byte("invalid_settings_marker = [\n"), 0600); err != nil {
@@ -207,7 +203,7 @@ func TestStaticPlanResume(t *testing.T) {
 			t.Fatalf("saved run: exit %d, requests %d, stderr %q", code, calls.Load(), stderr)
 		}
 		res := readStaticCombinedTest(t, out)
-		if len(res.Static.Findings) != len(saved.Static.Report.Findings) || len(res.AI) == 0 {
+		if len(res.StaticFindings) != len(saved.Static.Report.Findings) || res.AI == nil {
 			t.Fatalf("saved review lost its results: %+v", res.Static)
 		}
 	}
@@ -301,8 +297,8 @@ func TestStaticTodoDoesNotStopAI(t *testing.T) {
 	config, calls := staticLocalProvider(t)
 	code, out, stderr := invokeStaticWorkflow(t, "review", "--repo", repo, "--base", "HEAD^", "--config", config, "--no-fallback", "--stop-before-ai-on", "warning")
 	report := readStaticCombinedTest(t, out)
-	if code != 0 || calls.Load() != 1 || len(report.AI) == 0 || len(report.Static.Findings) != 1 ||
-		report.Static.Findings[0].RuleID != "TODO_FIXME" || report.Static.Findings[0].Severity != "info" {
+	if code != 0 || calls.Load() != 1 || report.AI == nil || len(report.StaticFindings) != 1 ||
+		testValue(report.StaticFindings[0].RuleID) != "TODO_FIXME" || testValue(report.StaticFindings[0].Severity) != "info" {
 		t.Fatalf("informational TODO should allow AI: exit %d, requests %d, static %+v, stderr %q", code, calls.Load(), report.Static, stderr)
 	}
 }
@@ -320,12 +316,12 @@ func TestTopLevelBranchesStopBeforeAI(t *testing.T) {
 				"--config", cfg, "--stop-before-ai-on", "warning")
 			got := readStaticCombinedTest(t, out)
 			rules := map[string]int{}
-			for _, f := range got.Static.Findings {
-				rules[string(f.RuleID)]++
+			for _, f := range got.StaticFindings {
+				rules[testValue(f.RuleID)]++
 			}
-			if code != 10 || calls.Load() != 0 || got.AIReason != "stopped_before_ai" || len(rules) != 2 ||
+			if code != 10 || calls.Load() != 0 || testValue(got.AIReason) != "stopped_before_ai" || len(rules) != 2 ||
 				rules["EMPTY_CATCH"] != 1 || rules["EMPTY_CONDITIONAL_BLOCK"] != 1 {
-				t.Fatalf("exit %d, calls %d, reason %s, findings %+v, stderr %q", code, calls.Load(), got.AIReason, got.Static.Findings, stderr)
+				t.Fatalf("exit %d, calls %d, reason %s, findings %+v, stderr %q", code, calls.Load(), testValue(got.AIReason), got.StaticFindings, stderr)
 			}
 		})
 	}
@@ -339,13 +335,13 @@ func TestDuplicateStringsStopOnlyWithWarningOverride(t *testing.T) {
 	args := []string{"review", "--repo", repo, "--base", "HEAD^", "--config", cfg, "--stop-before-ai-on", "warning"}
 	code, data, diagnostic := invokeStaticWorkflow(t, args...)
 	result := readStaticCombinedTest(t, data)
-	if code != 0 || calls.Load() != 1 || len(result.Static.Findings) != 2 || result.Static.Findings[0].Severity != "info" {
+	if code != 0 || calls.Load() != 1 || len(result.StaticFindings) != 2 || testValue(result.StaticFindings[0].Severity) != "info" {
 		t.Fatalf("exit %d, HTTP %d, result %+v, diagnostic %q", code, calls.Load(), result, diagnostic)
 	}
 	writeStaticTestConfig(t, cwd, "severity.duplicate_string_literals = 'warning'\n")
 	code, data, diagnostic = invokeStaticWorkflow(t, args...)
 	result = readStaticCombinedTest(t, data)
-	if code != 10 || calls.Load() != 1 || result.AIReason != "stopped_before_ai" {
+	if code != 10 || calls.Load() != 1 || testValue(result.AIReason) != "stopped_before_ai" {
 		t.Fatalf("exit %d, HTTP %d, result %+v, diagnostic %q", code, calls.Load(), result, diagnostic)
 	}
 }

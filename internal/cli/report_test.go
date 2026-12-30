@@ -271,11 +271,12 @@ func TestReviewWithUI(t *testing.T) {
 	}
 
 	output, diagnostic := invoke(10, "--with-ui", "--run-dir", "with-ui", "--fail-on", "error")
-	var result engine.CombinedResult
-	if err := json.Unmarshal(output, &result); err != nil || result.Kind != "CombinedReviewResult" || result.Status != "complete" || result.AI == nil || len(result.AI.Result.Findings) != 1 {
-		t.Fatalf("invalid JSON review result: %s (%v)", output, err)
+	assertNativeSchema(t, output)
+	result := readStaticCombinedTest(t, output)
+	if result.Status != "complete" || result.AI == nil || len(result.AIFindings) != 1 {
+		t.Fatalf("unexpected review status or findings: %s", result.Status)
 	}
-	if findings := result.Static.Findings; len(findings) != 1 || findings[0].RuleID != "MAX_LINE_LENGTH" || findings[0].Threshold == nil || findings[0].Threshold.Value != 40 {
+	if findings := result.StaticFindings; len(findings) != 1 || testValue(findings[0].RuleID) != "MAX_LINE_LENGTH" || findings[0].Measurement.Threshold == nil || testValue(findings[0].Measurement.Threshold.Value) != 40 {
 		t.Fatalf("fallback changed the static report: %+v", findings)
 	}
 	write(staticConfig, staticPolicy, 0600)
@@ -306,14 +307,38 @@ func TestReviewWithUI(t *testing.T) {
 	}
 
 	firstBundle, _ := invoke(0, "--artifacts-dir", "bundle")
-	var timing struct{ StartedAt, FinishedAt time.Time }
-	if err := json.Unmarshal(firstBundle, &timing); err != nil || !timing.FinishedAt.After(timing.StartedAt) {
-		t.Fatalf("bundle did not retain its completion time: %v (%v)", timing, err)
+	readStaticCombinedTest(t, firstBundle)
+	bundleDir := filepath.Join(dir, "bundle")
+	timing := readBundleManifestTest(t, bundleDir)
+	if timing.FinishedAt == nil || !timing.FinishedAt.After(timing.StartedAt) {
+		t.Fatal("bundle did not retain its completion time")
 	}
 	output, diagnostic = invoke(0, "--artifacts-dir", "bundle", "--with-ui")
-	var bundle engine.ArtifactBundle
-	if err := json.Unmarshal(output, &bundle); err != nil || bundle.Status != "complete" || calls.Load() != 5 {
-		t.Fatalf("bundle replay changed its output or repeated inference: %s (%v), %d requests", output, err, calls.Load())
+	replayed := readStaticCombinedTest(t, output)
+	if replayed.Status != "complete" || calls.Load() != 5 {
+		t.Fatalf("bundle replay changed its output or repeated inference: %s, %d requests", replayed.Status, calls.Load())
+	}
+	bundle, err := engine.OpenBundle(bundleDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyResult, err := bundle.Content.Bytes(bundle.Manifest.Entries["result"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyExport, nativeExport bytes.Buffer
+	for _, tc := range []struct {
+		input  []byte
+		output *bytes.Buffer
+	}{{legacyResult, &legacyExport}, {output, &nativeExport}} {
+		var diagnostics bytes.Buffer
+		if code := Run([]string{"compat", "export", "--input", "-"},
+			bytes.NewReader(tc.input), tc.output, &diagnostics); code != 0 {
+			t.Fatalf("compat export exit %d: %s", code, diagnostics.String())
+		}
+	}
+	if nativeExport.Len() == 0 || !bytes.Equal(nativeExport.Bytes(), legacyExport.Bytes()) {
+		t.Fatal("compat export changed the validated aggregate or findings")
 	}
 	second := assertReport(diagnostic, true)
 	if second == first {
@@ -327,7 +352,7 @@ func TestReviewWithUI(t *testing.T) {
 		t.Errorf("replayed review duration is %s, want original duration %s", got, want)
 	}
 	var legacy map[string]json.RawMessage
-	if err := json.Unmarshal(output, &legacy); err != nil {
+	if err := json.Unmarshal(readPublicationFile(t, filepath.Join(bundleDir, "bundle.json")), &legacy); err != nil {
 		t.Fatal(err)
 	}
 	delete(legacy, "finishedAt")

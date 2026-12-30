@@ -111,14 +111,13 @@ func loadBundleArchive(ctx context.Context, bundle *engine.BundleStore, a argume
 func (o bundleOutput) finishStatic(ctx context.Context, bundle *engine.BundleStore,
 	archive engine.StaticBundleArchive, stage *engine.StaticStage) int {
 	a := o.args
-	if err := writeStaticBundleFiles(ctx, archive, a); err != nil {
-		if code := contextExit(ctx, o.errOut); code != 0 {
-			return code
-		}
-		_, _ = fmt.Fprintln(o.errOut, err)
-		return 5
+	reason := ""
+	if stage.Mode == engine.ModeAll {
+		reason = stage.Decision
 	}
-	if code := outputValue(bundle.Manifest, stdioPath, o.out, o.errOut); code != 0 {
+	if code := o.publishWithArchive(ctx, archive, func() int {
+		return publishNativeResult(context.WithoutCancel(ctx), archive.Status, reason, stage, nil, nil, a, o.out, o.errOut)
+	}); code != 0 {
 		return code
 	}
 	if code := contextExit(ctx, o.errOut); code != 0 {
@@ -147,44 +146,31 @@ func (o bundleOutput) finishStatic(ctx context.Context, bundle *engine.BundleSto
 	return 0
 }
 
-func writeStaticBundleFiles(ctx context.Context, archive engine.StaticBundleArchive, a arguments) error {
-	if a.output != "" && a.output != stdioPath {
-		value := bundleReference(archive.RunID, archive.PassID, archive.Status)
-		value[jsonStaticRef] = archive.StaticRef
-		if err := runstore.AtomicJSONContext(ctx, a.output, value); err != nil {
-			return err
+func (o bundleOutput) publishWithArchive(ctx context.Context, archive any, publish func() int) int {
+	fileOutput := streamPath(o.args.output) != ""
+	// A blocked result destination must not publish a later archive.
+	if fileOutput {
+		if code := publish(); code != 0 {
+			return code
 		}
 	}
-	if a.archiveOutput != "" {
-		return runstore.AtomicJSONContext(ctx, a.archiveOutput, archive)
+	if path := o.args.archiveOutput; path != "" {
+		if err := runstore.AtomicJSONContext(ctx, path, archive); err != nil {
+			if code := contextExit(ctx, o.errOut); code != 0 {
+				return code
+			}
+			_, _ = fmt.Fprintln(o.errOut, err)
+			return 5
+		}
 	}
-	return nil
-}
-
-func bundleReference(runID, passID, status string) map[string]any {
-	return map[string]any{
-		jsonSchemaVersion: 2, jsonKind: kindReviewResultReference,
-		jsonRunID: runID, jsonPassID: passID, jsonStatus: status,
+	if !fileOutput {
+		return publish()
 	}
-}
-
-func (o bundleOutput) writeReference(manifest engine.ArtifactBundle, status string) int {
-	a := o.args
-	if a.output == "" || a.output == stdioPath {
-		return 0
-	}
-	value := bundleReference(manifest.RunID, manifest.PassID, status)
-	if ref, ok := manifest.Entries[engine.EntryResult]; ok {
-		value["resultRef"] = ref
-	}
-	if ref, ok := manifest.Entries[engine.EntryStatic]; ok {
-		value[jsonStaticRef] = ref
-	}
-	return outputValue(value, a.output, o.out, o.errOut)
+	return 0
 }
 
 func (o bundleOutput) finish(ctx context.Context, bundle *engine.BundleStore,
-	archive engine.BundleArchive, stage *engine.StaticStage) int {
+	archive engine.BundleArchive, stage *engine.StaticStage, plan *engine.Plan) int {
 	a, errOut := o.args, o.errOut
 	status := engine.ReviewStatus(stage, archive.Status, "")
 	if status != bundle.Manifest.Status {
@@ -194,11 +180,19 @@ func (o bundleOutput) finish(ctx context.Context, bundle *engine.BundleStore,
 			return 5
 		}
 	}
-	if code := o.writeOutputs(bundle.Manifest, archive); code != 0 {
+	publication := context.WithoutCancel(ctx)
+	var result engine.Result
+	if err := bundle.Content.DecodeContext(publication, archive.ResultRef, &result); err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
+		return 5
+	}
+	if code := o.publishWithArchive(publication, archive, func() int {
+		return publishNativeResult(publication, status, bundleAIReason(stage, archive.Status), stage, &result, plan, a, o.out, errOut)
+	}); code != 0 {
 		return code
 	}
 	if a.withUI && (stage != nil || hasHTMLReview(status)) {
-		if code := showBundleHTML(ctx, bundle, archive, stage, errOut); code != 0 {
+		if code := showBundleHTML(ctx, bundle, archive, result, stage, errOut); code != 0 {
 			return code
 		}
 	}
@@ -217,18 +211,18 @@ func (o bundleOutput) finish(ctx context.Context, bundle *engine.BundleStore,
 	}
 }
 
-func (o bundleOutput) writeOutputs(manifest engine.ArtifactBundle, archive engine.BundleArchive) int {
-	a, out, errOut := o.args, o.out, o.errOut
-	if code := o.writeReference(manifest, manifest.Status); code != 0 {
-		return code
+func bundleAIReason(stage *engine.StaticStage, status string) string {
+	if stage == nil {
+		return ""
 	}
-	if a.archiveOutput != "" {
-		if err := runstore.AtomicJSON(a.archiveOutput, archive); err != nil {
-			_, _ = fmt.Fprintln(errOut, err)
-			return 5
-		}
+	switch status {
+	case statusComplete:
+		return "review_completed"
+	case statusUnknown:
+		return reasonRequestOutcomeUnknown
+	default:
+		return "provider_review_incomplete"
 	}
-	return outputValue(manifest, stdioPath, out, errOut)
 }
 
 func bundlePublicationContext(ctx context.Context, stage *engine.StaticStage) context.Context {
@@ -238,15 +232,11 @@ func bundlePublicationContext(ctx context.Context, stage *engine.StaticStage) co
 	return ctx
 }
 
-func showBundleHTML(ctx context.Context, bundle *engine.BundleStore, archive engine.BundleArchive,
+func showBundleHTML(ctx context.Context, bundle *engine.BundleStore, archive engine.BundleArchive, result engine.Result,
 	stage *engine.StaticStage, errOut io.Writer,
 ) int {
 	reportCtx := bundlePublicationContext(ctx, stage)
 	snapshot, err := bundle.SnapshotContext(reportCtx)
-	var result engine.Result
-	if err == nil {
-		err = bundle.Content.DecodeContext(reportCtx, archive.ResultRef, &result)
-	}
 	var details engine.RunDetails
 	if err == nil {
 		details, err = bundle.RunDetailsContext(reportCtx, archive)

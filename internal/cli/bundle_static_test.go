@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -85,11 +86,38 @@ func invokeStaticBundle(t *testing.T, cwd string, wantCode int, args ...string) 
 	if code != wantCode {
 		t.Fatalf("exit %d, want %d: %s", code, wantCode, diagnostic)
 	}
+	if args[0] == "review" {
+		if i := slices.Index(args, "--output"); i >= 0 && args[i+1] != "-" {
+			path := args[i+1]
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(cwd, path)
+			}
+			if len(output) != 0 {
+				t.Fatal("review published to stdout as well as --output")
+			}
+			output = readPublicationFile(t, path)
+		}
+		decodeNativeTest(t, output)
+		dir := args[slices.Index(args, "--artifacts-dir")+1]
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(cwd, dir)
+		}
+		return readBundleManifestTest(t, dir)
+	}
 	var manifest engine.ArtifactBundle
 	if err := json.Unmarshal(output, &manifest); err != nil || manifest.Kind != "ReviewArtifactBundle" {
 		t.Fatalf("invalid bundle output %s: %v", output, err)
 	}
 	return manifest
+}
+
+func readBundleManifestTest(t *testing.T, dir string) engine.ArtifactBundle {
+	t.Helper()
+	bundle, err := engine.OpenBundle(dir, "")
+	if err != nil || bundle.Manifest.InvocationSha256 == "" {
+		t.Fatalf("missing committed bundle: %v", err)
+	}
+	return bundle.Manifest
 }
 
 func TestBundleLocalAnalysisAndStoppedArchive(t *testing.T) {
@@ -320,9 +348,10 @@ func TestBundleCancellationAfterStaticKeepsSavedStage(t *testing.T) {
 	if code := RunContext(ctx, args, bytes.NewReader(nil), &output, diagnostic); code != 130 {
 		t.Fatalf("exit %d: %s", code, diagnostic.String())
 	}
-	var manifest engine.ArtifactBundle
-	if err := json.Unmarshal(output.Bytes(), &manifest); err != nil || manifest.Entries["static"].Sha256 == "" {
-		t.Fatal("cancellation lost the published local reference", err)
+	result := readStaticCombinedTest(t, output.Bytes())
+	manifest := readBundleManifestTest(t, dir)
+	if result.Status != "canceled" || manifest.Entries["static"].Sha256 == "" {
+		t.Fatal("cancellation lost the published local stage")
 	}
 	assertBundleInvocation(t, dir, manifest, 1)
 	bundle, err := engine.OpenBundle(dir, "")

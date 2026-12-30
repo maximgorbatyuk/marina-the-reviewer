@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/reviewoutput"
 )
 
 type marinaArtifact struct {
@@ -68,7 +70,19 @@ func exportNative(raw json.RawMessage, batchIndex int) (any, error) {
 		Kind          string               `json:"kind"`
 		Compatibility engine.Compatibility `json:"compatibility"`
 	}
-	if json.Unmarshal(raw, &header) != nil || header.Compatibility != engine.Contract() {
+	if json.Unmarshal(raw, &header) != nil {
+		return nil, errors.New("unsupported native document")
+	}
+	if header.Kind == reviewoutput.Kind && header.SchemaVersion == 0 {
+		var result reviewoutput.Result
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&result); err != nil {
+			return nil, errors.New("invalid native review result: " + err.Error())
+		}
+		return result.ExportAI()
+	}
+	if header.Compatibility != engine.Contract() {
 		return nil, errors.New("unsupported native document")
 	}
 	if header.Kind == "ReviewPlan" && header.SchemaVersion == engine.StaticPlanVersion {

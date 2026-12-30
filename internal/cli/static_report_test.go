@@ -18,14 +18,14 @@ func TestStaticReportRejectsOversize(t *testing.T) {
 	result := staticanalysis.Result{Kind: "StaticReviewResult", Status: staticanalysis.Complete}
 	var diagnostics bytes.Buffer
 	var accepted bytes.Buffer
-	if code := writeStaticReport(t.Context(), result, "-", &accepted, &diagnostics, 4096); code != 0 || diagnostics.Len() != 0 {
+	if code := writeReviewReport(t.Context(), result, "-", &accepted, &diagnostics, 4096); code != 0 || diagnostics.Len() != 0 {
 		t.Fatalf("writing a report within the limit returned %d: %s", code, &diagnostics)
 	}
 	if !json.Valid(accepted.Bytes()) || !strings.HasSuffix(accepted.String(), "\n") {
 		t.Fatalf("expected one newline-terminated JSON document: %q", &accepted)
 	}
 	var exact bytes.Buffer
-	if code := writeStaticReport(t.Context(), result, "-", &exact, &diagnostics, accepted.Len()); code != 0 || !bytes.Equal(accepted.Bytes(), exact.Bytes()) {
+	if code := writeReviewReport(t.Context(), result, "-", &exact, &diagnostics, accepted.Len()); code != 0 || !bytes.Equal(accepted.Bytes(), exact.Bytes()) {
 		t.Fatalf("exact-bound output differed: exit %d, output %q, diagnostic %q", code, &exact, &diagnostics)
 	}
 
@@ -40,7 +40,7 @@ func TestStaticReportRejectsOversize(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if code := writeStaticReport(t.Context(), result, path, &out, &errOut, accepted.Len()-1); code != 5 || out.Len() != 0 || !strings.Contains(errOut.String(), "size limit") {
+			if code := writeReviewReport(t.Context(), result, path, &out, &errOut, accepted.Len()-1); code != 5 || out.Len() != 0 || !strings.Contains(errOut.String(), "size limit") {
 				t.Errorf("oversized output: exit %d, stdout %q, diagnostic %q", code, &out, &errOut)
 			}
 			if destination == "file" {
@@ -63,7 +63,7 @@ func TestStaticReportCancellation(t *testing.T) {
 	deadline, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer stop()
 	var out, errOut bytes.Buffer
-	if code := writeStaticReport(deadline, result, path, &out, &errOut, 4096); code != 124 || out.Len() != 0 || !strings.Contains(errOut.String(), "deadline exceeded") {
+	if code := writeReviewReport(deadline, result, path, &out, &errOut, 4096); code != 124 || out.Len() != 0 || !strings.Contains(errOut.String(), "deadline exceeded") {
 		t.Errorf("expired deadline: exit %d, stdout %q, diagnostic %q", code, &out, &errOut)
 	}
 	data, err := os.ReadFile(path)
@@ -74,7 +74,7 @@ func TestStaticReportCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	errOut.Reset()
-	if code := writeStaticReport(ctx, result, "-", cancelStaticWriter{cancel}, &errOut, 4096); code != 130 || !strings.Contains(errOut.String(), "review canceled") || strings.Contains(errOut.String(), "output could not be written") {
+	if code := writeReviewReport(ctx, result, "-", cancelStaticWriter{cancel}, &errOut, 4096); code != 130 || !strings.Contains(errOut.String(), "review canceled") || strings.Contains(errOut.String(), "output could not be written") {
 		t.Errorf("cancellation during output: exit %d, diagnostic %q", code, &errOut)
 	}
 }

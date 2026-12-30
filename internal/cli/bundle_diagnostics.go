@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"syscall"
 	"time"
@@ -19,11 +20,7 @@ func reportBundleFailure(ctx context.Context, localBundle *engine.BundleStore, p
 	if localBundle == nil {
 		return code
 	}
-	// The reference stays available even when planning or provider execution fails.
-	outputCode := output.writeReference(localBundle.Manifest, status)
-	if manifestCode := outputValue(localBundle.Manifest, stdioPath, output.out, output.errOut); manifestCode != 0 {
-		outputCode = manifestCode
-	}
+	outputCode := output.writeFailureResult(context.WithoutCancel(ctx), localBundle, status, phase)
 	if outputCode != 0 && code != 124 && code != 130 {
 		code = outputCode
 	}
@@ -31,6 +28,36 @@ func reportBundleFailure(ctx context.Context, localBundle *engine.BundleStore, p
 		showBundleFailureHTML(ctx, localBundle, output.errOut)
 	}
 	return code
+}
+
+func (o bundleOutput) writeFailureResult(ctx context.Context, bundle *engine.BundleStore, status, phase string) int {
+	stage, err := bundle.StaticStageContext(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintln(o.errOut, err)
+		return 5
+	}
+	var result *engine.Result
+	if ref, exists := bundle.Manifest.Entries[engine.EntryResult]; exists {
+		var saved engine.Result
+		if err := bundle.Content.DecodeContext(ctx, ref, &saved); err == nil {
+			result = &saved
+		} else {
+			_, _ = fmt.Fprintln(o.errOut, err)
+		}
+	}
+	reason := ""
+	if stage != nil && stage.Mode == engine.ModeAll {
+		reason = "execution_failed"
+		switch {
+		case status == statusCanceled || status == statusDeadlineExceeded:
+			reason = status
+		case status == statusUnknown:
+			reason = reasonRequestOutcomeUnknown
+		case phase == phaseConfiguration:
+			reason = reasonProviderConfigurationFailed
+		}
+	}
+	return publishNativeResult(ctx, status, reason, stage, result, nil, o.args, o.out, o.errOut)
 }
 
 func showBundleFailureHTML(ctx context.Context, bundle *engine.BundleStore, errOut io.Writer) {
@@ -117,7 +144,6 @@ func cpuMilliseconds() int64 {
 }
 
 const (
-	kindReviewResultReference       = "ReviewResultReference"
 	bundleHTMLReadError             = "HTML report inputs could not be read:"
 	bundleOutputProtected           = "bundle output aliases protected input or state"
 	bundleStoredCredentialsRequired = "bundle review requires stored credential references"
@@ -132,9 +158,6 @@ const (
 	jsonKind                        = "kind"
 	jsonPhase                       = "phase"
 	jsonStatus                      = "status"
-	jsonRunID                       = "runId"
-	jsonPassID                      = "passId"
-	jsonStaticRef                   = "staticRef"
 	bundleExecutionDir              = "execution"
 	bundleContentDir                = "content"
 	bundleManifestFile              = engine.BundleManifestFile

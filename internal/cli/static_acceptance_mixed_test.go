@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/reviewoutput"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/staticanalysis"
 )
 
@@ -118,9 +119,9 @@ func TestStaticMixedReviewAcceptance(t *testing.T) {
 	if code != 3 || diagnostic != "" {
 		t.Fatalf("static exit %d: %s", code, diagnostic)
 	}
-	var static staticanalysis.Result
-	if err := json.Unmarshal(raw, &static); err != nil || static.Status != staticanalysis.Partial || static.ManifestSha256 != snapshot.Snapshot.ManifestSha256 {
-		t.Fatalf("unexpected static report status or identity: %v", err)
+	static := decodeStaticTestResult(t, raw)
+	if static.Static.Status != staticanalysis.Partial || testValue(static.Revision.ManifestSha256) != snapshot.Snapshot.ManifestSha256 {
+		t.Fatal("unexpected static report status or identity")
 	}
 	assertMixedCoverage(t, static)
 	mu.Lock()
@@ -135,19 +136,15 @@ func TestStaticMixedReviewAcceptance(t *testing.T) {
 		for _, mode := range []string{"ai", "all"} {
 			args := append([]string{"review", "--mode", mode, "--config", config, "--no-fallback", "--context-length", budget, "--max-output-tokens", "512"}, pins...)
 			code, output, diagnostic := runStaticTestCLI(t, cwd, args...)
-			var ai engine.Result
-			if mode == "all" {
-				var combined engine.CombinedResult
-				if err := json.Unmarshal(output, &combined); err != nil || code != 3 || combined.Kind != "CombinedReviewResult" || combined.AI == nil {
-					t.Fatalf("all mode at budget %s: exit %d, parse %v, diagnostics %s", budget, code, err, diagnostic)
-				}
-				if !reflect.DeepEqual(combined.Static, static) {
-					t.Errorf("all and static reports differ at budget %s", budget)
-				}
-				ai = *combined.AI
-			} else if err := json.Unmarshal(output, &ai); err != nil || (code != 0 && code != 3) || ai.Kind != "ReviewResult" {
-				t.Fatalf("ai mode at budget %s: exit %d, parse %v, diagnostics %s", budget, code, err, diagnostic)
+			result := decodeNativeTest(t, output)
+			if string(result.Mode) != mode || result.AI == nil || mode == "all" && code != 3 || mode == "ai" && code != 0 && code != 3 {
+				t.Fatalf("%s mode at budget %s: exit %d: %s", mode, budget, code, diagnostic)
 			}
+			if mode == "all" && (!reflect.DeepEqual(result.Static, static.Static) ||
+				!reflect.DeepEqual(result.StaticFindings, static.StaticFindings)) {
+				t.Errorf("all and static reports differ at budget %s", budget)
+			}
+			ai := result.AI
 			if ai.Status == "failed" || len(ai.Result.CheckedBlockIDs) == 0 {
 				t.Fatalf("%s mode did not review source at budget %s: status %s, diagnostics %s", mode, budget, ai.Status, diagnostic)
 			}
@@ -177,14 +174,14 @@ func TestStaticMixedReviewAcceptance(t *testing.T) {
 	}
 }
 
-func assertMixedCoverage(t *testing.T, result staticanalysis.Result) {
+func assertMixedCoverage(t *testing.T, result reviewoutput.Result) {
 	t.Helper()
-	coverage := make(map[string]staticanalysis.FileCoverage)
+	coverage := make(map[string]reviewoutput.FileCoverage)
 	languages := make(map[staticanalysis.Language]bool)
-	for _, file := range result.Coverage {
+	for _, file := range result.Static.Coverage {
 		coverage[file.Path] = file
 		if len(file.Rules) > 0 {
-			languages[file.Language] = true
+			languages[staticanalysis.Language(testValue(file.Language))] = true
 		}
 	}
 	if len(languages) != 6 {
@@ -192,25 +189,26 @@ func assertMixedCoverage(t *testing.T, result staticanalysis.Result) {
 	}
 	for path, reason := range map[string]string{"notes.kt": "unsupported_language", "Removed.java": "deleted_source", "binary.go": "binary_source"} {
 		file := coverage[path]
-		if file.Reason != reason || len(file.Rules) != 0 {
+		if testValue(file.Reason) != reason || len(file.Rules) != 0 {
 			t.Errorf("%s: expected no applicable checks and reason %s, got %+v", path, reason, file)
 		}
 	}
 	broken := coverage["broken.go"]
-	if broken.Language != staticanalysis.Go || broken.Status != "limited" ||
-		!slices.ContainsFunc(broken.Rules, func(rule staticanalysis.RuleCoverage) bool {
+	if testValue(broken.Language) != string(staticanalysis.Go) || broken.Status != "limited" ||
+		!slices.ContainsFunc(broken.Rules, func(rule reviewoutput.RuleCoverage) bool {
 			return rule.RuleID == staticanalysis.MaxFileLines && rule.Status == "limited"
 		}) {
 		t.Errorf("malformed supported source lacks limited parser coverage: %+v", broken)
 	}
-	if !slices.ContainsFunc(result.Findings, func(f staticanalysis.Finding) bool {
-		return f.RuleID == staticanalysis.DuplicateMethods && f.Path == "sample.go" &&
-			slices.ContainsFunc(f.Related, func(r staticanalysis.RelatedLocation) bool { return r.Path == "context.go" })
+	if !slices.ContainsFunc(result.StaticFindings, func(f reviewoutput.Finding) bool {
+		return testValue(f.RuleID) == string(staticanalysis.DuplicateMethods) && testValue(f.Location.Path) == "sample.go" &&
+			slices.ContainsFunc(f.Location.Related, func(r reviewoutput.Position) bool { return testValue(r.Path) == "context.go" })
 	}) {
 		t.Error("wanted the new method copy related to its unchanged source")
 	}
-	if !slices.ContainsFunc(result.Findings, func(f staticanalysis.Finding) bool {
-		return f.RuleID == staticanalysis.MaxLineLength && f.Path == "sample.go" && f.Range.StartColumn == 121 && f.Range.EndColumn == 134
+	if !slices.ContainsFunc(result.StaticFindings, func(f reviewoutput.Finding) bool {
+		return testValue(f.RuleID) == string(staticanalysis.MaxLineLength) && testValue(f.Location.Path) == "sample.go" &&
+			testValue(f.Location.Head.Range.StartColumn) == 121 && testValue(f.Location.Head.Range.EndColumn) == 134
 	}) {
 		t.Error("wanted Unicode line-length evidence in character columns")
 	}

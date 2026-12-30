@@ -30,9 +30,10 @@ func TestBundleRecoversInterruptedAIInvocationCommit(t *testing.T) {
 	if code := RunContext(ctx, args, bytes.NewReader(nil), &output, diagnostic); code != 130 || calls.Load() != 0 {
 		t.Fatalf("expected cancellation before planning: %d: %s", code, diagnostic)
 	}
-	var saved engine.ArtifactBundle
-	if err := json.Unmarshal(output.Bytes(), &saved); err != nil || saved.AIInvocationSHA256 == "" || saved.Entries["plan"].Sha256 != "" {
-		t.Fatalf("expected committed AI identity without a plan: %v", err)
+	readStaticCombinedTest(t, output.Bytes())
+	saved := readBundleManifestTest(t, dir)
+	if saved.AIInvocationSHA256 == "" || saved.Entries["plan"].Sha256 != "" {
+		t.Fatal("expected committed AI identity without a plan")
 	}
 	aiInvocation := assertBundleInvocation(t, dir, saved, 2)
 	// A process exit between manifest and file publication leaves the static bytes in place.

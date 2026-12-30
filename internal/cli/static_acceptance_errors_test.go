@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,11 +42,11 @@ func TestStaticCombinedFailureKeepsRedactedEvidence(t *testing.T) {
 		}
 	}
 	report := readStaticCombinedTest(t, out)
-	if report.Static.CheckedFiles != 1 || len(report.Static.Findings) != 2 || report.Status != "failed" {
+	if report.Static.CheckedFiles != 1 || len(report.StaticFindings) != 2 || report.Status != "failed" {
 		t.Fatalf("provider failure lost the static findings: %+v", report.Static)
 	}
-	if report.Static.Findings[0].RuleID != "DUPLICATE_STRING_LITERALS" || report.Static.Findings[1].RuleID != "TODO_FIXME" {
-		t.Fatalf("unexpected local findings: %+v", report.Static.Findings)
+	if testValue(report.StaticFindings[0].RuleID) != "DUPLICATE_STRING_LITERALS" || testValue(report.StaticFindings[1].RuleID) != "TODO_FIXME" {
+		t.Fatalf("unexpected local findings: %+v", report.StaticFindings)
 	}
 }
 
@@ -59,7 +58,7 @@ func TestStaticReportUnwritableDestination(t *testing.T) {
 	}
 	var stdout, diagnostic bytes.Buffer
 	report := staticanalysis.Result{Kind: "StaticReviewResult", Status: staticanalysis.Complete}
-	code := writeStaticReport(t.Context(), report, filepath.Join(parent, "result.json"), &stdout, &diagnostic, 4096)
+	code := writeReviewReport(t.Context(), report, filepath.Join(parent, "result.json"), &stdout, &diagnostic, 4096)
 	if code != 5 || stdout.Len() != 0 || !strings.Contains(diagnostic.String(), "output could not be written") {
 		t.Fatalf("exit %d, stdout %q, diagnostics %q", code, &stdout, &diagnostic)
 	}
@@ -93,7 +92,7 @@ func TestStaticCoverageExitPolicy(t *testing.T) {
 			repo := staticTestRepository(t, sources)
 			code, out, diagnostic := invokeStaticWorkflow(t, "review", "--repo", repo, "--base", "HEAD^", "--config", cfg, "--stop-before-ai-on", "warning")
 			report := readStaticCombinedTest(t, out)
-			if code != tt.code || calls.Load() != 0 || report.AIReason != "stopped_before_ai" || len(report.Static.Findings) != 1 {
+			if code != tt.code || calls.Load() != 0 || testValue(report.AIReason) != "stopped_before_ai" || len(report.StaticFindings) != 1 {
 				t.Errorf("exit %d, requests %d, result %+v, diagnostic %q", code, calls.Load(), report, diagnostic)
 			}
 		})
@@ -122,12 +121,14 @@ func TestReviewExitCodeParity(t *testing.T) {
 			bundle := append(append([]string{}, bundleArgs[:10]...), filepath.Join(t.TempDir(), "bundle"))
 			bundle = append(bundle, tc.flags...)
 			code, out, diagnostic := invokeStaticWorkflow(t, native...)
-			if code != 2 || readStaticCombinedTest(t, out).AIReason != "provider_configuration_failed" {
+			if code != 2 || testValue(readStaticCombinedTest(t, out).AIReason) != "provider_configuration_failed" {
 				t.Errorf("native exit %d, stderr %q", code, diagnostic)
 			}
 			code, out, diagnostic = invokeStaticWorkflow(t, bundle...)
-			var manifest struct{ Kind, Status string }
-			if code != 2 || calls.Load() != 0 || json.Unmarshal(out, &manifest) != nil || manifest.Kind != "ReviewArtifactBundle" {
+			result := readStaticCombinedTest(t, out)
+			manifest := readBundleManifestTest(t, bundle[10])
+			if code != 2 || calls.Load() != 0 || testValue(result.AIReason) != "provider_configuration_failed" ||
+				manifest.Entries["static"].Sha256 == "" {
 				t.Errorf("bundle exit %d, requests %d, manifest %+v, stderr %q", code, calls.Load(), manifest, diagnostic)
 			}
 		})

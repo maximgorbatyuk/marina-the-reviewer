@@ -2,9 +2,8 @@
 
 `capabilities --json` reports `reviewArtifactBundleVersion: 2` and
 `reviewResumeVersion: 1`. These capabilities apply to the opt-in commands below.
-The existing `prepare`, `plan`, `run` and version 1 execution archive contracts
-remain available. Bundle version 2 does not change model protocol 3 or validation
-policy 2.
+The bundle uses model protocol 3 and validation policy 2. The
+[native result](review-result.md) is independent of the bundle's storage format.
 
 ```sh
 marinadoreview review --repo ./objects.git \
@@ -18,35 +17,36 @@ marinadoreview archive --artifacts-dir ./review-bundle --export-dir ./exported-b
 The first command performs preparation, analysis, planning, inference, validation
 and aggregation in one process. It writes `bundle.json`, `invocation.json`,
 a physical `plan.json`, immutable `content/` parts and private `execution/`
-checkpoints. Standard output
-contains the public bundle manifest. Standard error contains safe phase records
-with wall and CPU times. The CLI does not fetch source or publish review comments.
+checkpoints. The command publishes the native `ReviewResult` to stdout or to
+the requested `--output` file. Read `bundle.json` inside the artifact directory
+for the manifest and content references. `archive --artifacts-dir` still
+prints the manifest. Standard error contains safe phase records with wall and
+CPU times.
 
 ## Local analysis
 
 A new bundle defaults to `--mode all`. It saves the local report and selected
 policy before resolving an AI provider. The policy comes from
 `.marinadoreview/config.toml` in the invocation's working directory, with defaults
-for omitted settings. Use `--mode ai` to create a bundle with the original wire
-contract and invocation identity. Existing bundles without `mode` resume as AI
-bundles.
+for omitted settings. Use `--mode ai` to skip local checks. Bundles without a
+stored `mode` resume as AI bundles.
 
 `--mode static` finishes after the local stage. In `all` mode,
 `--stop-before-ai-on warning|error|critical` stops the review if the saved report
 has a finding at or above the threshold. These runs write a snapshot, a static
 stage and a `StaticReviewArchive` without creating a plan or execution journal.
 `archive --artifacts-dir` reads this archive offline and `--export-dir` copies the
-bundle and content parts. The result reference at `--output` and the archive at
-`--archive-output` both provide `staticRef` for the local result. A complete stop
-exits with code 10. A partial local report exits with code 3.
+bundle and content parts. The result contains `staticFindings`. The archive at
+`--archive-output` provides `staticRef` for the saved local stage. A complete
+stop exits with code 10. A partial local report exits with code 3.
 
 A saved static stage binds the source, effective policy, report and decision to
 the first invocation. A resume verifies the saved stage against its source
 snapshot and uses it even if the working directory configuration has changed.
 When the decision permits AI, the bundle separately records the provider inputs
 and links the static stage from the execution plan. A routing or execution error
-after the local stage leaves the report available in the bundle, includes
-`staticRef` in the requested `--output` file, and saves any requested HTML report.
+after the local stage leaves the report available in the bundle and publishes the
+local findings in the result and any requested HTML report.
 Provider prompts continue to use the regular review input.
 
 ## Identity and resume
@@ -135,7 +135,7 @@ The resolved entries are:
 | `snapshot` | Existing version 1 `ReviewSnapshot`, including full source files |
 | `document` | Existing version 1 `ReviewDocument`, with one full graph and all retained source context |
 | `plan` | Version 2 `ReviewPlan`; `documentRef` and prepared-batch references replace copies |
-| `result` | Existing version 1 `ReviewResult`, including the complete aggregate and candidate audit |
+| `result` | Stored AI result with the complete aggregate and candidate audit |
 | `static` | Local report, effective policy, saved decision and their digest |
 | `archive` | Version 2 `ReviewExecutionArchive`, or `StaticReviewArchive` when the decision ends the review locally |
 
@@ -145,7 +145,7 @@ local stage. A combined execution archive reports the AI execution in
 execution with incomplete static coverage produces `status: "complete"` and
 `reviewStatus: "partial"`. Older archives retain their stored bytes. When a
 verified bundle is read, the CLI can derive its overall status from the stored
-static stage and execution evidence. The manifest and result reference carry
+static stage and execution evidence. The manifest and native result carry
 the overall status. `StaticReviewArchive` includes the local decision, source
 and timing metadata, and `staticRef`.
 
@@ -177,8 +177,9 @@ The generated [bundle schema](../schemas/review-artifact-bundle-v2.schema.json),
 [execution archive schema](../schemas/review-execution-archive-v2.schema.json)
 describe AI artifacts. The
 [static archive schema](../schemas/static-bundle-archive-v2.schema.json) describes
-the local archive. Source ownership, content integrity and semantic validation
-remain runtime checks.
+the local archive. See also the [stored AI result](../schemas/bundle-ai-result.schema.json)
+and [stored static report](../schemas/bundle-static-report.schema.json) schemas.
+Source ownership, content integrity and semantic validation remain runtime checks.
 
 ## Resource policy
 

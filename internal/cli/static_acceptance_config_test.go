@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/reviewoutput"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/staticanalysis"
 )
 
@@ -32,15 +33,22 @@ max_function_lines = 65
 `)
 	provider, calls := staticLocalProvider(t)
 	review := []string{"review", "--repo", repo, "--base", "HEAD^", "--config", provider, "--no-fallback"}
+	type report struct {
+		*reviewoutput.StaticMetadata
+		Findings []reviewoutput.Finding
+		Revision *reviewoutput.Revision
+	}
+	staticReport := func(result reviewoutput.Result) report {
+		return report{result.Static, result.StaticFindings, result.Revision}
+	}
 	var modelInputs []string
-	runReview := func(cwd string, args []string) staticanalysis.Result {
+	runReview := func(cwd string, args []string) report {
 		t.Helper()
 		code, out, stderr := runStaticTestCLI(t, cwd, args...)
-		var result engine.CombinedResult
-		if err := json.Unmarshal(out, &result); code != 0 || err != nil || result.Kind != "CombinedReviewResult" ||
-			result.AI == nil || result.Static.Status != staticanalysis.Complete || result.Static.CheckedFiles != 3 {
-			t.Fatalf("combined review from %s: exit %d, report %s, checked %d, AI %t, decode %v, stderr %q",
-				cwd, code, result.Static.Status, result.Static.CheckedFiles, result.AI != nil, err, stderr)
+		result := readStaticCombinedTest(t, out)
+		if code != 0 || result.AI == nil || result.Static.Status != staticanalysis.Complete || result.Static.CheckedFiles != 3 {
+			t.Fatalf("combined review from %s: exit %d, report %s, checked %d, AI %t, stderr %q",
+				cwd, code, result.Static.Status, result.Static.CheckedFiles, result.AI != nil, stderr)
 		}
 		var inputs []string
 		for _, attempt := range result.AI.Attempts {
@@ -55,9 +63,9 @@ max_function_lines = 65
 		} else if !slices.Equal(inputs, modelInputs) {
 			t.Fatal("the same pinned diff produced different AI inputs after a static policy change")
 		}
-		return result.Static
+		return staticReport(result)
 	}
-	freshReview := func(cwd string) staticanalysis.Result {
+	freshReview := func(cwd string) report {
 		t.Helper()
 		before := calls.Load()
 		report := runReview(cwd, review)
@@ -68,16 +76,16 @@ max_function_lines = 65
 	}
 	defaults := freshReview(independent)
 	expectedDefaults := staticanalysis.DefaultPolicy()
-	if !reflect.DeepEqual(defaults.Policy, &expectedDefaults) || len(defaults.Findings) != 1 ||
-		defaults.Findings[0].RuleID != staticanalysis.DuplicateCodeBlocks || defaults.Findings[0].Path != "copy.go" ||
-		defaults.Findings[0].Threshold == nil || *defaults.Findings[0].Threshold != (staticanalysis.Threshold{Kind: staticanalysis.LowerBound, Value: 10}) {
+	if defaults.Policy == nil || staticanalysis.Policy(*defaults.Policy).Hash() != expectedDefaults.Hash() || len(defaults.Findings) != 1 ||
+		testValue(defaults.Findings[0].RuleID) != string(staticanalysis.DuplicateCodeBlocks) || testValue(defaults.Findings[0].Location.Path) != "copy.go" ||
+		defaults.Findings[0].Measurement.Threshold == nil || testValue(defaults.Findings[0].Measurement.Threshold.Kind) != string(staticanalysis.LowerBound) || testValue(defaults.Findings[0].Measurement.Threshold.Value) != 10 {
 		t.Fatalf("default policy and duplicate finding differ: %+v", defaults.Findings)
 	}
 	if nestedReport := freshReview(nested); !reflect.DeepEqual(nestedReport, defaults) {
 		t.Fatal("the nested CWD inherited its repository's config")
 	}
 	disk := freshReview(repo)
-	if disk.Policy == nil || disk.Policy.Rule(staticanalysis.Go, staticanalysis.MaxFileLines).Threshold != 900 ||
+	if disk.Policy == nil || staticanalysis.Policy(*disk.Policy).Rule(staticanalysis.Go, staticanalysis.MaxFileLines).Threshold != 900 ||
 		len(disk.Findings) != 0 {
 		t.Fatalf("the repository CWD should use its on-disk values: %+v", disk.Findings)
 	}
@@ -95,20 +103,21 @@ max_function_lines = 65
 		staticanalysis.MaxFunctionLines:    {"Example.java", 0, 55, staticanalysis.Threshold{Kind: staticanalysis.UpperBound, Value: 50}},
 		staticanalysis.DuplicateCodeBlocks: {"copy.go", 0, 12, staticanalysis.Threshold{Kind: staticanalysis.LowerBound, Value: 12}},
 	}
-	if custom.Policy == nil || custom.Policy.Rule(staticanalysis.Go, staticanalysis.MaxFunctionLines).Threshold != 65 ||
-		custom.Policy.Rule(staticanalysis.Java, staticanalysis.MaxFunctionLines).Threshold != 50 || len(custom.Findings) != len(want) {
+	if custom.Policy == nil || staticanalysis.Policy(*custom.Policy).Rule(staticanalysis.Go, staticanalysis.MaxFunctionLines).Threshold != 65 ||
+		staticanalysis.Policy(*custom.Policy).Rule(staticanalysis.Java, staticanalysis.MaxFunctionLines).Threshold != 50 || len(custom.Findings) != len(want) {
 		t.Fatalf("unexpected configured metrics: %+v", custom.Findings)
 	}
 	for _, finding := range custom.Findings {
-		expected, ok := want[finding.RuleID]
-		if !ok || expected.path != finding.Path || finding.Head == nil || *finding.Head != expected.head ||
-			finding.Threshold == nil || *finding.Threshold != expected.threshold {
+		rule := staticanalysis.RuleID(testValue(finding.RuleID))
+		expected, ok := want[rule]
+		if !ok || expected.path != testValue(finding.Location.Path) || finding.Measurement == nil || finding.Measurement.Head == nil || *finding.Measurement.Head != expected.head ||
+			finding.Measurement.Threshold == nil || testValue(finding.Measurement.Threshold.Kind) != string(expected.threshold.Kind) || testValue(finding.Measurement.Threshold.Value) != expected.threshold.Value {
 			t.Fatalf("unexpected configured finding: %+v", finding)
 		}
-		if expected.base > 0 && (finding.Base == nil || *finding.Base != expected.base) {
-			t.Fatalf("unexpected previous measurement for %s: %+v", finding.RuleID, finding.Base)
+		if expected.base > 0 && (finding.Measurement.Base == nil || *finding.Measurement.Base != expected.base) {
+			t.Fatalf("unexpected previous measurement for %s: %+v", rule, finding.Measurement.Base)
 		}
-		delete(want, finding.RuleID)
+		delete(want, rule)
 	}
 
 	artifacts := t.TempDir()
@@ -125,7 +134,7 @@ max_function_lines = 65
 		t.Fatal(err)
 	}
 	var plan engine.Plan
-	if err := json.Unmarshal(data, &plan); err != nil || plan.Static == nil || !reflect.DeepEqual(plan.Static.Report, custom) {
+	if err := json.Unmarshal(data, &plan); err != nil || plan.Static == nil || !reflect.DeepEqual(staticReport(reviewoutput.New("", "", plan.Static, nil, &plan)), custom) {
 		t.Fatalf("plan should retain the report produced with the configured policy: decode %v", err)
 	}
 
@@ -137,8 +146,8 @@ duplicate_code_blocks = 13
 		t.Fatal(err)
 	}
 	updated := freshReview(configured)
-	if len(updated.Findings) != 0 || updated.PolicySha256 == custom.PolicySha256 ||
-		updated.ManifestSha256 != custom.ManifestSha256 {
+	if len(updated.Findings) != 0 || testValue(updated.PolicySha256) == testValue(custom.PolicySha256) ||
+		!reflect.DeepEqual(updated.Revision, custom.Revision) {
 		t.Fatalf("fresh review with equal maxima and a higher minimum: %+v", updated.Findings)
 	}
 

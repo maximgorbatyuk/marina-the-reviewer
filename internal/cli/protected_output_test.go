@@ -22,11 +22,11 @@ func TestStaticBranchRegionsStopBeforeProviderSetup(t *testing.T) {
 			repo := staticTestRepository(t, map[string]string{path: source})
 			code, out, stderr := invokeStaticWorkflow(t, "review", "--repo", repo, "--base", "HEAD^", "--config", cfg, "--stop-before-ai-on", "warning")
 			result := readStaticCombinedTest(t, out)
-			if code != 10 || result.AIReason != "stopped_before_ai" || len(result.Static.Findings) != 1 {
-				t.Fatalf("exit %d, reason %q, findings %+v, stderr %q", code, result.AIReason, result.Static.Findings, stderr)
+			if code != 10 || testValue(result.AIReason) != "stopped_before_ai" || len(result.StaticFindings) != 1 {
+				t.Fatalf("exit %d, reason %q, findings %+v, stderr %q", code, testValue(result.AIReason), result.StaticFindings, stderr)
 			}
-			f := result.Static.Findings[0]
-			if f.Path != path || f.RuleID != string(staticanalysis.NestedTernaryOperator) {
+			f := result.StaticFindings[0]
+			if testValue(f.Location.Path) != path || testValue(f.RuleID) != string(staticanalysis.NestedTernaryOperator) {
 				t.Errorf("unexpected finding %+v", f)
 			}
 		})
@@ -47,7 +47,7 @@ func TestReviewProtectsFileCredentialsBeforeReportingErrors(t *testing.T) {
 	assertPreservedOutput(t, "key", []byte(testFileCredential), code, out, stderr)
 	code, out, stderr = invokeStaticWorkflow(t, append(args, "--output", "report.json")...)
 	report, err := os.ReadFile("report.json")
-	if code != 2 || len(out) != 0 || calls.Load() != 0 || err != nil || readStaticCombinedTest(t, report).AIReason != "task_invalid" {
+	if code != 2 || len(out) != 0 || calls.Load() != 0 || err != nil || testValue(readStaticCombinedTest(t, report).AIReason) != "task_invalid" {
 		t.Fatalf("exit %d, requests %d, report error %v, stderr %q", code, calls.Load(), err, stderr)
 	}
 }

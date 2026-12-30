@@ -45,9 +45,6 @@ func (w nativeWorkflow) validateSavedStaticStage(ctx context.Context, p engine.P
 		return w.fail(e, 5)
 	}
 	if p.Static != nil {
-		if w.args.format != formatNative {
-			return w.fail(errors.New("saved static analysis requires the native output format"), 2)
-		}
 		if _, err := staticWorkingDirectory(w.args); err != nil {
 			return w.fail(err, 2)
 		}
@@ -108,7 +105,7 @@ func (w nativeWorkflow) runPlan(ctx context.Context, p engine.Plan, c config.Con
 	} else {
 		result, err = engine.Run(ctx, p, c, w.args.runDir)
 	}
-	publication := planPublication{args: w.args, stage: p.Static, reportSource: reportSource, out: w.out, errOut: w.errOut}
+	publication := planPublication{args: w.args, stage: p.Static, plan: &p, reportSource: reportSource, out: w.out, errOut: w.errOut}
 	if result.Kind == "" {
 		return publication.reportRunFailure(ctx, err)
 	}
@@ -156,6 +153,7 @@ func (w nativeWorkflow) preparePlanExecution(ctx context.Context, p engine.Plan,
 type planPublication struct {
 	args         arguments
 	stage        *engine.StaticStage
+	plan         *engine.Plan
 	reportSource *htmlReviewSource
 	out, errOut  io.Writer
 }
@@ -222,11 +220,8 @@ func (publication planPublication) finish(ctx context.Context, result engine.Res
 
 func (publication planPublication) writeResult(ctx context.Context, result engine.Result, runErr error) int {
 	if publication.stage == nil {
-		var wire any = result
-		if publication.args.format == formatMarinaV3 {
-			wire = result.Result
-		}
-		return outputValue(wire, publication.args.output, publication.out, publication.errOut)
+		return publishNativeResult(context.WithoutCancel(ctx), result.Status, "", nil, &result, publication.plan,
+			publication.args, publication.out, publication.errOut)
 	}
 	reason := "review_completed"
 	switch {
@@ -237,7 +232,7 @@ func (publication planPublication) writeResult(ctx context.Context, result engin
 	case runErr != nil:
 		reason = "provider_review_incomplete"
 	}
-	return writeCombinedReview(ctx, publication.stage, &result, reason,
+	return writeAllReview(ctx, publication.stage, &result, publication.plan, reason,
 		publication.args, publication.out, publication.errOut)
 }
 

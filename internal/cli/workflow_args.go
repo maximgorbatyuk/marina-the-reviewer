@@ -19,11 +19,11 @@ type arguments struct {
 }
 
 type ioArguments struct {
-	input, output, document, modelOutput, format string
-	runDir, eventsFile, archiveOutput            string
-	maxBytes                                     int64
-	json, withUI                                 bool
-	batchIndex                                   int
+	input, output, document, modelOutput string
+	runDir, eventsFile, archiveOutput    string
+	maxBytes                             int64
+	json, withUI                         bool
+	batchIndex                           int
 }
 
 type sourceArguments struct {
@@ -62,7 +62,7 @@ func parseArguments(command string, args []string, errOut io.Writer) (arguments,
 		f.Usage = func() {
 			_, _ = fmt.Fprintln(errOut, "Usage of review:")
 			f.PrintDefaults()
-			_, _ = fmt.Fprintln(errOut, "\nNative review defaults to all. Marina v3 defaults to ai.\n"+
+			_, _ = fmt.Fprintln(errOut, "\nReview defaults to all and publishes one ReviewResult JSON document.\n"+
 				"Static analysis reads .marinadoreview/config.toml from the working directory.\nExample config.toml:")
 			_, _ = fmt.Fprint(errOut, staticanalysis.ConfigExample())
 		}
@@ -83,10 +83,9 @@ func parseArguments(command string, args []string, errOut io.Writer) (arguments,
 
 func (a *ioArguments) registerFlags(f *flag.FlagSet) {
 	f.StringVar(&a.input, "input", "", "input JSON path or -")
-	f.StringVar(&a.output, flagOutput, stdioPath, "output JSON path or -")
+	f.StringVar(&a.output, flagOutput, stdioPath, "command JSON output path or - for stdout")
 	f.StringVar(&a.document, "document", "", "shared Marina document JSON")
 	f.StringVar(&a.modelOutput, "model-output", "", "model JSON or output archive")
-	f.StringVar(&a.format, "format", formatNative, "native or marina-v3")
 	f.StringVar(&a.runDir, "run-dir", "", "private resume directory")
 	f.StringVar(&a.eventsFile, "events-file", "", "separate JSONL events path")
 	f.StringVar(&a.archiveOutput, "archive-output", "", "private execution archive JSON path")

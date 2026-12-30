@@ -115,8 +115,8 @@ func TestSavedStaticRunDeadlineClassification(t *testing.T) {
 			var out, diagnostics bytes.Buffer
 			code := RunContext(ctx, args, strings.NewReader(""), &out, &diagnostics)
 			wire := readStaticCombinedTest(t, out.Bytes())
-			if code != tc.wantCode || int(calls.Load()) != tc.wantCalls || wire.Status != tc.wantStatus || wire.AIReason != tc.wantReason || len(wire.Static.Findings) != 1 {
-				t.Fatalf("exit %d, HTTP %d, status %q, reason %q, static findings %d, diagnostic %q", code, calls.Load(), wire.Status, wire.AIReason, len(wire.Static.Findings), diagnostics.String())
+			if code != tc.wantCode || int(calls.Load()) != tc.wantCalls || wire.Status != tc.wantStatus || testValue(wire.AIReason) != tc.wantReason || len(wire.StaticFindings) != 1 {
+				t.Fatalf("exit %d, HTTP %d, status %q, reason %q, static findings %d, diagnostic %q", code, calls.Load(), wire.Status, testValue(wire.AIReason), len(wire.StaticFindings), diagnostics.String())
 			}
 		})
 	}
@@ -144,7 +144,7 @@ func TestNativeRunMissingStateDoesNotResend(t *testing.T) {
 	}
 	code, out, stderr := invokeStaticWorkflow(t, args...)
 	result := readStaticCombinedTest(t, out)
-	if code != 5 || calls.Load() != 1 || len(result.Static.Findings) != 1 {
-		t.Fatalf("exit %d, requests %d, findings %d, stderr %q", code, calls.Load(), len(result.Static.Findings), stderr)
+	if code != 5 || calls.Load() != 1 || len(result.StaticFindings) != 1 {
+		t.Fatalf("exit %d, requests %d, findings %d, stderr %q", code, calls.Load(), len(result.StaticFindings), stderr)
 	}
 }

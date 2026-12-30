@@ -30,8 +30,8 @@ func TestSavedPlanPublicationOrder(t *testing.T) {
 	archive, events := filepath.Join(cwd, testArchiveFile), filepath.Join(cwd, testEventsFile)
 	result := checkSavedPlanReplay(t, append(args, testArchiveFlag, archive, testEventsFlag, events))
 	report := readStaticCombinedTest(t, result)
-	if report.Status != statusComplete || report.AIReason != "review_completed" || calls.Load() != 1 {
-		t.Fatalf("replay status=%q, reason=%q, requests=%d", report.Status, report.AIReason, calls.Load())
+	if report.Status != statusComplete || testValue(report.AIReason) != "review_completed" || calls.Load() != 1 {
+		t.Fatalf("replay status=%q, reason=%q, requests=%d", report.Status, testValue(report.AIReason), calls.Load())
 	}
 	checkPublicationFile(t, archive, true)
 	checkPublicationFile(t, events, true)

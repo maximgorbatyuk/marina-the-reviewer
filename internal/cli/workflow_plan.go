@@ -184,18 +184,7 @@ func (w nativeWorkflow) planFromInput(ctx context.Context, input planInput, stag
 		return failPlan(e, 5, reasonPlanningFailed)
 	}
 	plan.AttachStaticStage(stage)
-	var value any = plan
-	if a.format == formatMarinaV3 {
-		if a.batchIndex > 0 {
-			if a.batchIndex > len(plan.Prepared.Batches) {
-				return w.fail(errors.New("batch index exceeds plan"), 2)
-			}
-			value = plan.Prepared.Batches[a.batchIndex-1]
-		} else {
-			value = plan.Prepared
-		}
-	}
-	return w.publish(ctx, value)
+	return w.publish(ctx, plan)
 }
 
 func (input planInput) build(ctx context.Context, route config.Route, prompt string,

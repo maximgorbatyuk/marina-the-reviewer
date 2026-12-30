@@ -13,17 +13,18 @@ Run a local review from the current working directory.
 marinadoreview review --mode static --repo . --base origin/dev --head HEAD
 ```
 
-| Mode | Behavior | Native JSON result |
-| --- | --- | --- |
-| `static` | Runs local checks offline. Provider configuration is optional. | `StaticReviewResult` |
-| `ai` | Runs the standalone AI workflow and bypasses static analysis. | `ReviewResult` |
-| `all` | Runs static analysis before preparing any AI requests. This is the default for native `review`. | `CombinedReviewResult` |
+| Mode | Behavior |
+| --- | --- |
+| `static` | Runs local checks offline. Provider configuration is optional. |
+| `ai` | Runs the standalone AI workflow and bypasses static analysis. |
+| `all` | Runs static analysis before preparing any AI requests. This is the default for native `review`. |
+
+All three modes use the same [native result](review-result.md).
 
 Use `--mode all --stop-before-ai-on warning` to stop before provider setup when
 a static finding reaches the chosen severity. The flag accepts `warning`,
 `error`, or `critical`. Informational findings allow AI to proceed at those
 thresholds. Use `--fail-on` to evaluate the final findings after execution.
-`--format marina-v3` uses the AI-only workflow.
 
 Both stages use the same pinned snapshot. Static findings are independent of
 model choice, request budget, batching, retries, and fallback. Once the static
@@ -369,9 +370,9 @@ that comparison. Findings use the path and source ranges from Head.
 
 ## Read the report
 
-The native report includes the pinned revisions, effective policy, findings,
-and file and rule coverage. When a new review applies policy, the report
-sets `policyApplied` and records the effective policy even if all eligible
+The native result exposes pinned commits in `revision`, findings in
+`staticFindings` and file and rule coverage in `static.coverage`. When a new
+review applies policy, it sets `static.policyApplied` and records the effective policy even if all eligible
 sources are excluded or unavailable. Diffs without eligible sources skip policy
 loading. A finding includes its rule ID, severity, path,
 range, and declaration when available. Numeric findings include a minimum or

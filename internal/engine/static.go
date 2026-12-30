@@ -43,16 +43,6 @@ type StaticStage struct {
 	Digest       string                  `json:"digest"`
 }
 
-// CombinedResult keeps results of both sources independently inspectable.
-type CombinedResult struct {
-	SchemaVersion int                   `json:"schemaVersion"`
-	Kind          string                `json:"kind"`
-	Status        string                `json:"status"`
-	Static        staticanalysis.Result `json:"static"`
-	AI            *Result               `json:"ai,omitempty"`
-	AIReason      string                `json:"aiReason"`
-}
-
 // ReviewStatus combines the completed static stage with the recorded execution outcome.
 func ReviewStatus(stage *StaticStage, executionStatus, reason string) string {
 	switch reason {

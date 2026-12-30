@@ -13,6 +13,7 @@ import (
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/reviewoutput"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/runstore"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/staticanalysis"
 )
@@ -21,7 +22,7 @@ func reviewMode(command string, a arguments) (engine.ReviewMode, error) {
 	mode := engine.ReviewMode(a.mode)
 	if mode == "" {
 		mode = engine.ModeAI
-		if command == "review" && a.format == "native" {
+		if command == commandReview {
 			mode = engine.ModeAll
 		}
 	}
@@ -30,9 +31,6 @@ func reviewMode(command string, a arguments) (engine.ReviewMode, error) {
 	}
 	if mode == engine.ModeStatic && command != "review" {
 		return "", errors.New("--mode static requires review")
-	}
-	if mode != engine.ModeAI && a.format != "native" {
-		return "", errors.New("static analysis requires the native output format")
 	}
 	if a.stopBeforeAI != "" && (mode != engine.ModeAll || a.stopBeforeAI != "warning" && a.stopBeforeAI != "error" && a.stopBeforeAI != "critical") {
 		return "", errors.New("--stop-before-ai-on requires all mode and a severity of warning, error or critical")
@@ -67,9 +65,9 @@ func guardStaticOutput(cwd string, paths ...string) error {
 func finishLocalReview(ctx context.Context, snapshot review.Snapshot, stage *engine.StaticStage, startedAt time.Time, a arguments, out, errOut io.Writer) int {
 	var code int
 	if stage.Mode == engine.ModeAll {
-		code = writeCombinedReview(ctx, stage, nil, stage.Decision, a, out, errOut)
+		code = writeAllReview(ctx, stage, nil, nil, stage.Decision, a, out, errOut)
 	} else {
-		code = writeStaticReport(ctx, stage.Report, a.output, out, errOut, runstore.MaximumDocumentBytes)
+		code = publishNativeResult(ctx, string(stage.Report.Status), "", stage, nil, nil, a, out, errOut)
 	}
 	if code != 0 {
 		return code
@@ -91,8 +89,11 @@ func finishLocalReview(ctx context.Context, snapshot review.Snapshot, stage *eng
 	return 0
 }
 
-func writeStaticReport(ctx context.Context, result staticanalysis.Result, path string, out, errOut io.Writer, maximum int) int {
-	return writeReviewReport(ctx, result, path, out, errOut, maximum)
+func publishNativeResult(ctx context.Context, status, reason string, stage *engine.StaticStage, ai *engine.Result, plan *engine.Plan,
+	a arguments, out, errOut io.Writer,
+) int {
+	result := reviewoutput.New(status, reason, stage, ai, plan)
+	return writeReviewReport(ctx, result, a.output, out, errOut, runstore.MaximumDocumentBytes)
 }
 
 func writeReviewReport(ctx context.Context, value any, path string, out, errOut io.Writer, maximum int) int {
@@ -125,29 +126,25 @@ func writeReviewReport(ctx context.Context, value any, path string, out, errOut 
 	return 0
 }
 
-func combinedReview(stage *engine.StaticStage, ai *engine.Result, reason string) engine.CombinedResult {
-	executionStatus := ""
-	if ai != nil {
-		executionStatus = ai.Status
-	}
-	status := engine.ReviewStatus(stage, executionStatus, reason)
-	return engine.CombinedResult{SchemaVersion: 1, Kind: "CombinedReviewResult", Status: status, Static: stage.Report, AI: ai, AIReason: reason}
-}
-
-func writeCombinedReview(ctx context.Context, stage *engine.StaticStage, ai *engine.Result, reason string, a arguments, out, errOut io.Writer) int {
+func writeAllReview(ctx context.Context, stage *engine.StaticStage, ai *engine.Result, plan *engine.Plan, reason string, a arguments, out, errOut io.Writer) int {
 	cancellation := ctx.Err()
 	if errors.Is(cancellation, context.DeadlineExceeded) {
 		reason = "deadline_exceeded"
 	} else if errors.Is(cancellation, context.Canceled) {
 		reason = "canceled"
 	}
+	executionStatus := ""
+	if ai != nil {
+		executionStatus = ai.Status
+	}
+	status := engine.ReviewStatus(stage, executionStatus, reason)
 	// Cancellation during publication must leave the completed local report available.
-	return writeReviewReport(context.WithoutCancel(ctx), combinedReview(stage, ai, reason), a.output, out, errOut, runstore.MaximumDocumentBytes)
+	return publishNativeResult(context.WithoutCancel(ctx), status, reason, stage, ai, plan, a, out, errOut)
 }
 
 func failAfterStatic(ctx context.Context, stage *engine.StaticStage, report *htmlReviewSource, reason string, failure error, exitCode int, a arguments, out, errOut io.Writer) int {
 	_, _ = fmt.Fprintln(errOut, failure)
-	if code := writeCombinedReview(ctx, stage, nil, reason, a, out, errOut); code != 0 {
+	if code := writeAllReview(ctx, stage, nil, nil, reason, a, out, errOut); code != 0 {
 		return code
 	}
 	if report != nil {

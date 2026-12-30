@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/reviewoutput"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/staticanalysis"
 )
 
@@ -32,21 +32,21 @@ func TestStaticGoMatchingRetainedNameAndCopy(t *testing.T) {
 	code, result := staticGoMatchingReview(t,
 		map[string]string{"old.go": header + anchor + old},
 		map[string]string{"old.go": header + anchor + copied, "separate.go": header + grown})
-	if code != 0 || result.Status != staticanalysis.Complete || len(result.Findings) != 3 {
-		t.Fatalf("expected two length findings and a copied block, got exit %d, status %s, findings %+v", code, result.Status, result.Findings)
+	if code != 0 || result.Status != string(staticanalysis.Complete) || len(result.StaticFindings) != 3 {
+		t.Fatalf("expected two length findings and a copied block, got exit %d, status %s, findings %+v", code, result.Status, result.StaticFindings)
 	}
-	copyFinding, copiedBlock, growth := result.Findings[0], result.Findings[1], result.Findings[2]
-	if copyFinding.RuleID != staticanalysis.MaxFunctionLines || copyFinding.Path != "old.go" || copyFinding.Symbol != "copyStable" ||
-		copyFinding.Base != nil || copyFinding.Head == nil || *copyFinding.Head != 13 || copyFinding.Delta != nil {
+	copyFinding, copiedBlock, growth := result.StaticFindings[0], result.StaticFindings[1], result.StaticFindings[2]
+	if testValue(copyFinding.RuleID) != string(staticanalysis.MaxFunctionLines) || testValue(copyFinding.Location.Path) != "old.go" || testValue(copyFinding.Symbol.Name) != "copyStable" ||
+		copyFinding.Measurement.Base != nil || copyFinding.Measurement.Head == nil || *copyFinding.Measurement.Head != 13 || copyFinding.Measurement.Delta != nil {
 		t.Fatalf("copied function must be new: %+v", copyFinding)
 	}
-	if copiedBlock.RuleID != staticanalysis.DuplicateCodeBlocks || copiedBlock.Path != "old.go" ||
-		copiedBlock.Range.StartLine != 6 || copiedBlock.Head == nil || *copiedBlock.Head != 10 ||
-		len(copiedBlock.Related) != 1 || copiedBlock.Related[0].Path != "separate.go" || copiedBlock.Related[0].Range.StartLine != 4 {
+	if testValue(copiedBlock.RuleID) != string(staticanalysis.DuplicateCodeBlocks) || testValue(copiedBlock.Location.Path) != "old.go" ||
+		testValue(copiedBlock.Location.Head.Range.StartLine) != 6 || copiedBlock.Measurement.Head == nil || *copiedBlock.Measurement.Head != 10 ||
+		len(copiedBlock.Location.Related) != 1 || testValue(copiedBlock.Location.Related[0].Path) != "separate.go" || testValue(copiedBlock.Location.Related[0].Range.StartLine) != 4 {
 		t.Fatalf("copied block must refer to the moved original: %+v", copiedBlock)
 	}
-	if growth.RuleID != staticanalysis.MaxFunctionLines || growth.Path != "separate.go" || growth.Symbol != "stable" ||
-		growth.Base == nil || *growth.Base != 13 || growth.Head == nil || *growth.Head != 14 || growth.Delta == nil || *growth.Delta != 1 {
+	if testValue(growth.RuleID) != string(staticanalysis.MaxFunctionLines) || testValue(growth.Location.Path) != "separate.go" || testValue(growth.Symbol.Name) != "stable" ||
+		growth.Measurement.Base == nil || *growth.Measurement.Base != 13 || growth.Measurement.Head == nil || *growth.Measurement.Head != 14 || growth.Measurement.Delta == nil || *growth.Measurement.Delta != 1 {
 		t.Fatalf("moved original must compare against Base: %+v", growth)
 	}
 }
@@ -69,16 +69,16 @@ func TestStaticGoMatchingUnavailableHead(t *testing.T) {
 			code, result := staticGoMatchingReview(t,
 				map[string]string{"origin.go": original},
 				map[string]string{"origin.go": tc.head, "copy.go": copied})
-			if code != tc.exit || len(result.Findings) != 0 {
-				t.Errorf("unexpected findings or exit %d: %+v", code, result.Findings)
+			if code != tc.exit || len(result.StaticFindings) != 0 {
+				t.Errorf("unexpected findings or exit %d: %+v", code, result.StaticFindings)
 			}
-			if len(result.Coverage) != 2 || result.Coverage[0].Path != "copy.go" || result.Coverage[1].Path != "origin.go" {
-				t.Fatalf("unexpected coverage: %+v", result.Coverage)
+			if len(result.Static.Coverage) != 2 || result.Static.Coverage[0].Path != "copy.go" || result.Static.Coverage[1].Path != "origin.go" {
+				t.Fatalf("unexpected coverage: %+v", result.Static.Coverage)
 			}
-			if result.Coverage[1].Reason != tc.originReason {
-				t.Errorf("origin coverage = %+v, want reason %q", result.Coverage[1], tc.originReason)
+			if testValue(result.Static.Coverage[1].Reason) != tc.originReason {
+				t.Errorf("origin coverage = %+v, want reason %q", result.Static.Coverage[1], tc.originReason)
 			}
-			for _, rule := range result.Coverage[0].Rules {
+			for _, rule := range result.Static.Coverage[0].Rules {
 				if rule.RuleID == staticanalysis.MaxFunctionLines {
 					if rule.Status != tc.copyStatus {
 						t.Errorf("copy coverage = %+v, want %q", rule, tc.copyStatus)
@@ -86,12 +86,12 @@ func TestStaticGoMatchingUnavailableHead(t *testing.T) {
 					return
 				}
 			}
-			t.Errorf("function-lines coverage missing: %+v", result.Coverage[0])
+			t.Errorf("function-lines coverage missing: %+v", result.Static.Coverage[0])
 		})
 	}
 }
 
-func staticGoMatchingReview(t *testing.T, before, after map[string]string) (int, staticanalysis.Result) {
+func staticGoMatchingReview(t *testing.T, before, after map[string]string) (int, reviewoutput.Result) {
 	t.Helper()
 	repo := staticTestRepositoryPair(t, before, after)
 	cwd := t.TempDir()
@@ -100,11 +100,7 @@ func staticGoMatchingReview(t *testing.T, before, after map[string]string) (int,
 	if stderr != "" {
 		t.Fatalf("static analysis exit %d: %s", code, stderr)
 	}
-	var result staticanalysis.Result
-	if err := json.Unmarshal(out, &result); err != nil {
-		t.Fatal(err)
-	}
-	return code, result
+	return code, decodeStaticTestResult(t, out)
 }
 
 func TestMovedFunctionFormattingGate(t *testing.T) {

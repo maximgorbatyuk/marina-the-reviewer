@@ -82,7 +82,7 @@ func validateBundleArguments(command string, a arguments) error {
 }
 
 func validateBundleInputAndOutput(command string, a arguments) error {
-	if a.runDir != "" || a.format != formatNative || a.eventsFile != "" || a.input != "" {
+	if a.runDir != "" || a.eventsFile != "" || a.input != "" {
 		return errors.New("bundle review fixes its native run directory and requires stored credential references")
 	}
 	if a.apiKey != "" && (command == commandArchive || a.mode == string(engine.ModeAI)) {
