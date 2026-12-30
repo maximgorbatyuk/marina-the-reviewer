@@ -30,6 +30,20 @@ python3 scripts/release.py --publish
 
 The first is a dry run. The second creates and pushes the exact annotated tag, or pushes the matching existing tag. Explicit tag pushes also enter the Release workflow and use the same checks. The optional `--version X.Y.Z` must match the committed `VERSION` file. AI credentials are not required. `make build` reports the file version with a `-dev` suffix; published builds use the exact release version.
 
+## Publish from macOS
+
+Use Python 3, Git, the Go version required by `go.mod`, `make`, Homebrew, and an active `gh` login with write access to `maximgorbatyuk/marina-the-reviewer` and `maximgorbatyuk/homebrew-tap`. The script uses the saved `gh` login for Git and GitHub operations. It downloads and checks the pinned GoReleaser and golangci-lint binaries in a temporary directory.
+
+```sh
+python3 scripts/release_local.py --publish
+```
+
+The script takes `VERSION` from the current GitHub `main` commit in a temporary checkout. It checks and builds the release, verifies the archive checksums, and runs the native binary. With `--publish`, it pushes the annotated tag and creates a GitHub Release with the four binary archives, the source archive, and `checksums.txt`. Omit `--publish` to run the build and checks locally. GitHub Actions can also start from the tag push and release publication. Retrying reuses a complete GitHub Release on the same commit.
+
+The script prepares the formula branch, temporarily checks out its exact commit in the local tap, and installs or reinstalls the formula for validation. It runs `brew test`, `brew style`, and `brew audit --strict --online`, checks the installed binary's version and commit, and restores the original tap checkout. After the checks pass, it publishes the validated formula to the tap's default branch.
+
+## Manual Homebrew recovery
+
 Homebrew uses `Formula/marina-the-reviewer.rb` in `maximgorbatyuk/homebrew-tap`. The formula verifies the source archive SHA-256, builds with release identity, and runs offline Git/CLI tests.
 
 ```sh
