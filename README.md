@@ -199,6 +199,8 @@ New static passes read `.marinadoreview/config.toml` in the working directory. `
 
 Source comments can produce informational `TODO_FIXME` findings. Enable the naming, magic-number, and commented-code rules through the `enabled` table. Set `allowed_magic_numbers` globally or per language. Static analysis skips recognized generated headers and files under `vendor` or `node_modules` by default. Use `include_generated`, `include_vendor`, and `exclude_path_prefixes` to adjust that scope.
 
+For the complete rule catalog, configuration examples, and coverage details, see the [static analysis guide](docs/static-analysis.md).
+
 Add `--with-ui` to `review` to save an HTML report with the unified diff and the available static and validated AI findings. The CLI writes `tmp/<unix-timestamp>_<random-number>_marinadoreview_report.html` under the directory where you started the command, prints the absolute path to stderr, and opens the file in your default browser. You can reopen it offline from that path. If the browser cannot start, the HTML file is still available.
 
 Expand **Review details** below the diff to see the redacted system prompt, total review time, and the model, elapsed time, and available token counts for each request. The report includes retries and fallback requests and marks token totals as partial when counts are missing.
