@@ -1,11 +1,17 @@
 ---
 name: my-review-with-marinadoreview
-description: "Review a local Git repository with marinadoreview: compare two branches, a specified branch against a reference branch, or the current branch against a given reference. Use for requests to run reviews with this CLI and read its results."
+description: Use when asked to run or interpret an offline static review, an AI review, or a combined review of local Git changes with marinadoreview.
 ---
 
 # Local Code Review with marinadoreview
 
-Run the installed `marinadoreview`, read its result, and return validated findings to the user. The CLI prepares source code, calls the configured AI model, and validates its response against the source. Do not replace the tool invocation with the agent's own review.
+Run the installed `marinadoreview` on pinned Git changes and report its findings and coverage. Static checks run locally. When the chosen mode uses AI, the CLI sends selected source to the configured model and validates the response against the source. Do not replace the tool invocation with the agent's own review.
+
+## Choose the Review Mode
+
+- Use `--mode static` for static analysis only or when the review must run offline. It needs neither a provider profile nor an API key.
+- Use `--mode all` for a combined or ordinary native review that is authorized to use the configured AI provider. Static analysis runs first. Add `--stop-before-ai-on warning`, `error`, or `critical` when the user requests a severity threshold for proceeding to AI.
+- Use `--mode ai` when the user asks for AI-only review. For a preparation-only or preview request, use the offline `prepare` command.
 
 ## Identify the Repository and Comparison Direction
 
@@ -29,11 +35,11 @@ rtk proxy marinadoreview review --help
 
 If the CLI is missing, report this and provide the installation command `brew install maximgorbatyuk/tap/marina-the-reviewer`. Do not claim a successful run. Check available flags against the installed version.
 
-Use the configuration and profile already selected by the user. Configuration path precedence is explicit `--config`, then `MARINADOREVIEW_CONFIG`, then the CLI's user configuration file. On macOS, this is usually `~/Library/Application Support/marina-the-reviewer/config.json`; on Linux, it is `~/.config/marina-the-reviewer/config.json`. Configuration in the reviewed project is not discovered automatically.
+Use `staticAnalysis.modes`, `staticAnalysis.languages`, and `staticAnalysis.rulesByLanguage` from `capabilities --json` to confirm static support. If the installed version lacks the requested mode, report that an update is required. For a static pass, the CLI reads `.marinadoreview/config.toml` only from its working directory.
 
-Do not print the full configuration: it may contain tokens. Inspect only safe routing, provider, and model fields. Use configured references to an environment variable or private key file; do not pass the key value through `--api-key`, messages, or skill artifacts. If no provider is configured, ask for the intended profile or configuration path. Do not open the interactive TUI in a background agent run.
+For AI execution, use the configuration and profile already selected by the user. The provider configuration path is resolved from `--config`, then `MARINADOREVIEW_CONFIG`, then the CLI's user configuration file. On macOS this is usually `~/Library/Application Support/marina-the-reviewer/config.json`. On Linux it is `~/.config/marina-the-reviewer/config.json`.
 
-The `review` command sends code to the configured provider and may consume paid tokens. A request to review through this tool authorizes use of the agreed profile. Do not silently select a new external service or change configuration. For a preparation-only or preview request, stop after the offline `prepare` command.
+Inspect only safe routing, provider, and model fields. Use configured references to an environment variable or private key file. Keep key values out of command arguments, messages, and artifacts. If AI must run and no provider is configured, ask for the intended profile or configuration path. AI execution may consume paid tokens. Use the agreed service and avoid opening the interactive TUI in a background agent run.
 
 ## Pin Source Revisions
 
@@ -57,28 +63,33 @@ Check the exit code of each command. If a branch, object, or common ancestor is 
 
 Keep three values: `baseSha` is the common ancestor, `startSha` is the reference tip, and `headSha` is the reviewed branch tip. For an explicitly requested comparison of tip trees, use `baseSha=startSha=review_target_sha`.
 
-Tell the user the comparison direction, SHAs, and selected profile/model before making an AI request. If the trees at `baseSha` and `headSha` are identical, report that there are no changes and do not call AI. To inspect the diff, use `git diff --no-ext-diff --no-textconv` with the pinned SHAs to avoid running external handlers.
+Tell the user the comparison direction, SHAs, and selected mode. Include the profile and model if AI may run. If the trees at `baseSha` and `headSha` are identical, report that there are no changes. To inspect the diff, use `git diff --no-ext-diff --no-textconv` with the pinned SHAs to avoid running external handlers.
 
 ## Run the Review
 
-Always pass `--with-ui` to `marinadoreview review`. Before running the command, tell the user that it will save a static HTML report with the diff and AI comments and open it in their default browser. If the installed version lacks `--with-ui`, report that an update is required before starting the review.
+Pass `--with-ui` to `marinadoreview review` unless the user requests a JSON-only or headless review. Tell the user before opening the report. The HTML shows the diff and any findings produced by the selected mode. If the installed version lacks the requested HTML option, report that an update is required.
 
-Create a separate private directory outside the reviewed repository for each new review and retain it for recovery. Run `review` from that directory so the CLI saves the HTML report in its `tmp/` subdirectory. Example using the default user configuration:
+Create a private directory outside the reviewed repository for each new review. Run from that directory so JSON and HTML stay outside the reviewed tree. For `static` and `all`, use the user-selected static policy directory or the reviewed repository root. If it contains `.marinadoreview/config.toml`, copy that file to the same relative path in the private working directory. Copy only a regular file from a real `.marinadoreview` directory and report symlinks or unreadable files as configuration problems. If the source policy file is absent, the built-in defaults apply. Record which policy was used.
 
 ```sh
-review_root="$(rtk proxy mktemp -d /tmp/marinadoreview.XXXXXX)" && (
+review_root="$(rtk proxy mktemp -d /tmp/marinadoreview.XXXXXX)"
+```
+
+Once the private directory and any policy copy are ready, run a static review as follows. Use `--output` for the JSON report. `--run-dir`, `--archive-output`, and `--events-file` are unavailable in static mode.
+
+```sh
+(
   cd "$review_root" && rtk proxy marinadoreview review \
-    --with-ui \
+    --mode static --with-ui \
     --repo "$review_repo" \
     --base-sha "$review_base_sha" \
     --start-sha "$review_target_sha" \
     --head-sha "$review_head_sha" \
-    --run-dir "$review_root/execution" \
     --output "$review_root/result.json"
 )
 ```
 
-For an explicitly selected configuration, add `--config '/absolute/path/to/config.json'`; for a selected profile, add `--profile PROFILE`. Preserve the configured fallback unless the user requests `--no-fallback` or a different `--fallback-profile`. Do not override the model, endpoint, prompt, or budgets unnecessarily.
+For `all` or `ai`, set `--mode` accordingly and add `--run-dir "$review_root/execution"` to retain state for recovery. Add `--config '/absolute/path/to/config.json'` or `--profile PROFILE` when the user selects one. Preserve the configured fallback unless the user requests `--no-fallback` or a different `--fallback-profile`. Do not override provider settings, the prompt, or budgets unnecessarily.
 
 A full run uses one `review` command. A separate `prepare` is allowed for offline inspection of the selected source:
 
@@ -97,15 +108,15 @@ An AI request can take a long time: the default per-request timeout is 3300 seco
 
 ## Read the Result and Handle Failures
 
-Check the exit code and the contents of `result.json` independently. This file is a standard native `ReviewResult`, not a raw model response:
+Check the exit code and read the native result according to its kind.
 
-- `status` and `result.isComplete` describe completion; `result.checkedBlockIds` and limitations show actual coverage.
-- Findings are in `result.findings`; each contains `severity`, `filePath`, `oldLine`/`newLine`, `title`, `message`, and `evidence`.
-- Account for `result.limitations` and rejected candidates in the audit. Do not present rejected findings as validated findings.
+- `StaticReviewResult` contains `status`, `checkedFiles`, `coverage`, and `findings`. Use each finding's `ruleId`, `severity`, `path`, `range`, and `message`. Include the measured values and threshold when present. Read file and rule coverage for skipped or limited checks.
+- `CombinedReviewResult` contains the static report under `static`, an optional `ai` result, and `aiReason` when available. Report the static findings even when AI stopped at the threshold, failed, or was interrupted.
+- `ReviewResult` contains the AI findings under `result.findings`. Use `status`, `result.isComplete`, `result.checkedBlockIds`, and `result.limitations` to describe AI coverage. Present validated findings with their severity, path, source lines, and evidence. Exclude rejected candidates from the findings.
 
-Exit codes: `0` means a technically complete review; `2`, an argument or configuration error; `3`, a partial review; `4`, an AI failure without a completed batch; `5`, a source, contract, state, or output error; `10`, a complete review that reached the configured `--fail-on` threshold; `124`, the overall deadline was exceeded; and `130`, cancellation. A complete review may contain defects. An empty list with incomplete coverage does not establish that there are no problems.
+Exit code `0` indicates successful completion, including a skipped static pass when there are no eligible files. Code `3` indicates a partial review. Code `10` indicates a completed review that reached `--fail-on` or a stop before AI in a non-partial review. Check `aiReason` and the report status to distinguish these cases. Code `2` indicates an argument or configuration error, `4` an AI failure without a completed batch, `5` a source, contract, state, or output error, `124` a deadline, and `130` cancellation. A complete review may contain findings. An empty list with incomplete coverage only describes the evidence that was checked.
 
-After an interruption, first read the saved state without making an AI request:
+For an interrupted AI execution, first read the saved state without making an AI request:
 
 ```sh
 rtk proxy marinadoreview archive \
@@ -126,7 +137,7 @@ Pass the same `--config` if needed. `run` uses the plan's fixed source, routing,
 
 ## Return the Report
 
-Include the repository, `head → target` direction, three SHAs, CLI version, actual provider/model from the result or archive, and coverage status. Present findings first, ordered by severity: file, line in the relevant revision, problem, trigger condition, and consequences. Verify material conclusions against the pinned code; the current working branch may differ from the reviewed branch.
+Include the repository, `head → target` direction, three SHAs, CLI version, selected mode, and coverage status. Include the actual provider and model when an AI request ran. Present findings first, ordered by severity, with the file, source line, problem, trigger, and consequences. Distinguish static and AI findings in combined reports. Verify material conclusions against the pinned code because the current working branch may differ from the reviewed branch.
 
 Link to the local `result.json`, recovery directory, and HTML report when available. Read the absolute HTML path from the `HTML report:` diagnostic. If the CLI reports that browser launch failed, tell the user they can open the saved file from that link. Artifacts contain source code and model responses; do not publish them or add them to Git. Do not fix code or post comments to GitLab/GitHub without a separate request. Explicitly state the limitations and that the reviewed project's tests were not run.
 
@@ -134,5 +145,6 @@ Link to the local `result.json`, recovery directory, and HTML report when availa
 
 - "Use $my-review-with-marinadoreview: repository /Users/maxim/Projects/example, review feature/BL-1234 against origin/dev."
 - "Use $my-review-with-marinadoreview to review the current branch against main."
+- "Use $my-review-with-marinadoreview to run offline static analysis of the current branch against dev."
 - "Use $my-review-with-marinadoreview: branch feature/new-flow, reference release/26-11, profile local."
 - "Use $my-review-with-marinadoreview to prepare only the diff of feature/new-flow against dev, without an AI request."
