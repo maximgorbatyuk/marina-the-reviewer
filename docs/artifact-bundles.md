@@ -44,8 +44,9 @@ the first invocation. A resume verifies the saved stage against its source
 snapshot and uses it even if the working directory configuration has changed.
 When the decision permits AI, the bundle separately records the provider inputs
 and links the static stage from the execution plan. A routing or execution error
-after the local stage leaves the report available in the bundle. Provider prompts
-continue to use the regular review input.
+after the local stage leaves the report available in the bundle, includes
+`staticRef` in the requested `--output` file, and saves any requested HTML report.
+Provider prompts continue to use the regular review input.
 
 ## Identity and resume
 

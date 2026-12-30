@@ -767,6 +767,14 @@ func executePlan(ctx context.Context, p engine.Plan, c config.Config, a argument
 		if code := writeCombinedReview(ctx, p.Static, &result, reason, a, out, errOut); code != 0 {
 			return code
 		}
+		if reportSource != nil {
+			if code := showReviewHTML(ctx, reportSource.snapshot, result, details, p.Static, errOut); code != 0 {
+				return code
+			}
+		}
+		if code := contextExit(ctx, errOut); code != 0 {
+			return code
+		}
 	} else {
 		var wire any = result
 		if a.format == "marina-v3" {
@@ -803,8 +811,8 @@ func executePlan(ctx context.Context, p engine.Plan, c config.Config, a argument
 	if cancelled := contextExit(ctx, errOut); cancelled != 0 {
 		return cancelled
 	}
-	if reportSource != nil && (p.Static != nil || hasHTMLReview(result.Status)) {
-		if code := showReviewHTML(ctx, reportSource.snapshot, result, details, p.Static, errOut); code != 0 {
+	if reportSource != nil && p.Static == nil && hasHTMLReview(result.Status) {
+		if code := showReviewHTML(ctx, reportSource.snapshot, result, details, nil, errOut); code != 0 {
 			return code
 		}
 	}

@@ -95,7 +95,19 @@ func hasHTMLReview(status string) bool {
 }
 
 func showReviewHTML(ctx context.Context, snapshot review.Snapshot, result engine.Result, details engine.RunDetails, stage *engine.StaticStage, errOut io.Writer) int {
-	path, err := writeReviewHTML(ctx, newReviewHTML(snapshot, result, details, stage))
+	page := newReviewHTML(snapshot, result, details, stage)
+	writeCtx := ctx
+	if stage != nil && stage.AIAllowed() {
+		// The static report is complete even when the AI execution is interrupted.
+		writeCtx = context.WithoutCancel(ctx)
+		switch ctx.Err() {
+		case context.Canceled:
+			page.Status, page.Static.AINote = "canceled", "AI review was canceled."
+		case context.DeadlineExceeded:
+			page.Status, page.Static.AINote = "deadline_exceeded", "AI review deadline exceeded."
+		}
+	}
+	path, err := writeReviewHTML(writeCtx, page)
 	if err != nil {
 		if code := contextExit(ctx, errOut); code != 0 {
 			return code
@@ -104,6 +116,9 @@ func showReviewHTML(ctx context.Context, snapshot review.Snapshot, result engine
 		return 5
 	}
 	_, _ = fmt.Fprintln(errOut, "HTML report:", path)
+	if code := contextExit(ctx, errOut); code != 0 {
+		return code
+	}
 	if err := openHTMLReview(ctx, path); err != nil {
 		_, _ = fmt.Fprintln(errOut, "warning: could not open the HTML report in the default browser:", err)
 	}

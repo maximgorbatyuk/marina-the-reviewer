@@ -26,9 +26,11 @@ thresholds. Use `--fail-on` to evaluate the final findings after execution.
 `--format marina-v3` uses the AI-only workflow.
 
 Both stages use the same pinned snapshot. Static findings are independent of
-model choice, request budget, batching, retries, and fallback. The combined
-report retains the static results if AI setup or execution fails. Local-only
-reviews leave AI usage statistics untouched.
+model choice, request budget, batching, retries, and fallback. Once the static
+stage finishes, the final JSON and any requested HTML retain its findings if AI
+setup fails, a request fails, or AI execution is interrupted. The exit code
+still reports the AI failure or interruption. Local-only reviews leave AI usage
+statistics untouched.
 
 Use `--output review.json` to save a native report, or add `--with-ui` to
 render the findings alongside the diff in HTML. To save the static report and

@@ -22,7 +22,7 @@ func executeBundle(ctx context.Context, command string, a arguments, in io.Reade
 	var localBundle *engine.BundleStore
 	fail := func(phase string, err error) int {
 		diagnostic := map[string]any{"phase": phase, "status": "failed", "message": err.Error()}
-		code := 5
+		code, status := 5, "failed"
 		var resource *runstore.ContentLimitError
 		var artifact *runstore.ArtifactSizeError
 		if errors.As(err, &resource) {
@@ -41,20 +41,22 @@ func executeBundle(ctx context.Context, command string, a arguments, in io.Reade
 			code = 2
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			code = 124
+			code, status = 124, "deadline_exceeded"
 			diagnostic["code"] = "REVIEW_DEADLINE_EXCEEDED"
 		} else if errors.Is(ctx.Err(), context.Canceled) {
-			code = 130
+			code, status = 130, "canceled"
 			diagnostic["code"] = "REVIEW_CANCELLED"
 		}
 		_ = json.NewEncoder(errOut).Encode(diagnostic)
 		if localBundle != nil {
 			// The reference stays available even when planning or provider execution fails.
+			_ = writeBundleResultReference(localBundle.Manifest, status, a, out, errOut)
 			_ = outputValue(localBundle.Manifest, "-", out, errOut)
-			if a.withUI && ctx.Err() == nil {
-				stage, e := localBundle.StaticStageContext(ctx)
+			if a.withUI {
+				reportCtx := context.WithoutCancel(ctx)
+				stage, e := localBundle.StaticStageContext(reportCtx)
 				if e == nil && stage != nil {
-					if snapshot, e := localBundle.SnapshotContext(ctx); e == nil {
+					if snapshot, e := localBundle.SnapshotContext(reportCtx); e == nil {
 						_ = showReviewHTML(ctx, snapshot.Snapshot, engine.Result{}, engine.RunDetails{StartedAt: localBundle.Manifest.StartedAt}, stage, errOut)
 					}
 				}
@@ -693,24 +695,35 @@ func combinedBundleStatus(stage *engine.StaticStage, aiStatus string) string {
 	return aiStatus
 }
 
+func writeBundleResultReference(manifest engine.ArtifactBundle, status string, a arguments, out, errOut io.Writer) int {
+	if a.output == "" || a.output == "-" {
+		return 0
+	}
+	value := map[string]any{"schemaVersion": 2, "kind": "ReviewResultReference", "runId": manifest.RunID, "passId": manifest.PassID, "status": status}
+	if ref, ok := manifest.Entries["result"]; ok {
+		value["resultRef"] = ref
+	}
+	if ref, ok := manifest.Entries["static"]; ok {
+		value["staticRef"] = ref
+	}
+	return outputValue(value, a.output, out, errOut)
+}
+
 func finishBundle(ctx context.Context, bundle *engine.BundleStore, archive engine.BundleArchive, stage *engine.StaticStage, a arguments, out, errOut io.Writer) int {
+	reportCtx := ctx
+	if stage != nil {
+		reportCtx = context.WithoutCancel(ctx)
+	}
 	status := combinedBundleStatus(stage, archive.Status)
 	if status != bundle.Manifest.Status {
 		bundle.Manifest.Status = status
-		if err := bundle.SaveManifestContext(ctx); err != nil {
+		if err := bundle.SaveManifestContext(reportCtx); err != nil {
 			_, _ = fmt.Fprintln(errOut, err)
 			return 5
 		}
 	}
-	if a.output != "" && a.output != "-" {
-		value := map[string]any{"schemaVersion": 2, "kind": "ReviewResultReference", "runId": bundle.Manifest.RunID, "passId": bundle.Manifest.PassID, "status": status, "resultRef": bundle.Manifest.Entries["result"]}
-		if stage != nil {
-			value["staticRef"] = bundle.Manifest.Entries["static"]
-		}
-		if err := runstore.AtomicJSON(a.output, value); err != nil {
-			_, _ = fmt.Fprintln(errOut, err)
-			return 5
-		}
+	if code := writeBundleResultReference(bundle.Manifest, status, a, out, errOut); code != 0 {
+		return code
 	}
 	if a.archiveOutput != "" {
 		if err := runstore.AtomicJSON(a.archiveOutput, archive); err != nil {
@@ -721,20 +734,15 @@ func finishBundle(ctx context.Context, bundle *engine.BundleStore, archive engin
 	if code := outputValue(bundle.Manifest, "-", out, errOut); code != 0 {
 		return code
 	}
-	if stage != nil {
-		if code := contextExit(ctx, errOut); code != 0 {
-			return code
-		}
-	}
 	if a.withUI && (stage != nil || hasHTMLReview(status)) {
-		snapshot, err := bundle.SnapshotContext(ctx)
+		snapshot, err := bundle.SnapshotContext(reportCtx)
 		var result engine.Result
 		if err == nil {
-			err = bundle.Content.DecodeContext(ctx, archive.ResultRef, &result)
+			err = bundle.Content.DecodeContext(reportCtx, archive.ResultRef, &result)
 		}
 		var details engine.RunDetails
 		if err == nil {
-			details, err = bundle.RunDetailsContext(ctx, archive)
+			details, err = bundle.RunDetailsContext(reportCtx, archive)
 		}
 		if err != nil {
 			if code := contextExit(ctx, errOut); code != 0 {
@@ -744,6 +752,11 @@ func finishBundle(ctx context.Context, bundle *engine.BundleStore, archive engin
 			return 5
 		}
 		if code := showReviewHTML(ctx, snapshot.Snapshot, result, details, stage, errOut); code != 0 {
+			return code
+		}
+	}
+	if stage != nil {
+		if code := contextExit(ctx, errOut); code != 0 {
 			return code
 		}
 	}

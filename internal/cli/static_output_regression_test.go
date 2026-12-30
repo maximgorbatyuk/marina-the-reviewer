@@ -84,39 +84,17 @@ func savedStaticRegressionPlan(t *testing.T, cwd, configFile string) string {
 }
 
 func TestCombinedStaticPublishesWhenCanceledAtOutput(t *testing.T) {
-	for check := 1; check <= 5; check++ {
-		ctx, cancel := context.WithCancel(t.Context())
-		interrupted := &cancelAtReportCheck{Context: ctx, cancel: cancel, remaining: check}
-		var out, stderr bytes.Buffer
-		stage := &engine.StaticStage{Report: staticanalysis.Result{Kind: "StaticReviewResult", Status: staticanalysis.Complete}}
-		code := writeCombinedReview(interrupted, stage, nil, "execution_failed", arguments{}, &out, &stderr)
-		wantCode := 0
-		if ctx.Err() != nil {
-			wantCode = 130
-		}
-		cancel()
-		if code != wantCode || out.Len() == 0 {
-			t.Fatalf("cancellation at check %d: exit %d, want %d, stdout %d bytes, stderr %q", check, code, wantCode, out.Len(), stderr.String())
-		}
-		report := readStaticCombinedTest(t, out.Bytes())
-		if check == 1 && (report.Status != "canceled" || report.AIReason != "canceled") {
-			t.Fatalf("canceled result status %q, reason %q", report.Status, report.AIReason)
-		}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var out, stderr bytes.Buffer
+	stage := &engine.StaticStage{Report: staticanalysis.Result{Kind: "StaticReviewResult", Status: staticanalysis.Complete}}
+	if code := writeCombinedReview(ctx, stage, nil, "execution_failed", arguments{}, &out, &stderr); code != 0 {
+		t.Fatalf("could not write the canceled result: %d, %s", code, stderr.String())
 	}
-}
-
-type cancelAtReportCheck struct {
-	context.Context
-	cancel    context.CancelFunc
-	remaining int
-}
-
-func (c *cancelAtReportCheck) Err() error {
-	c.remaining--
-	if c.remaining == 0 {
-		c.cancel()
+	report := readStaticCombinedTest(t, out.Bytes())
+	if report.Status != "canceled" || report.AIReason != "canceled" {
+		t.Fatalf("canceled result status %q, reason %q", report.Status, report.AIReason)
 	}
-	return c.Context.Err()
 }
 
 func TestSavedStaticProtectsCurrentSettingsFromOutput(t *testing.T) {

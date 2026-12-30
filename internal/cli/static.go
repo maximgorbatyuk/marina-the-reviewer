@@ -106,6 +106,9 @@ func finishLocalReview(ctx context.Context, snapshot review.Snapshot, stage *eng
 	if code != 0 {
 		return code
 	}
+	if code := contextExit(ctx, errOut); code != 0 {
+		return code
+	}
 	if a.withUI {
 		if code := showReviewHTML(ctx, snapshot, engine.Result{}, engine.RunDetails{StartedAt: startedAt}, stage, errOut); code != 0 {
 			return code
@@ -180,11 +183,7 @@ func writeCombinedReview(ctx context.Context, stage *engine.StaticStage, ai *eng
 		reason = "canceled"
 	}
 	// Cancellation during publication must leave the completed local report available.
-	code := writeReviewReport(context.WithoutCancel(ctx), combinedReview(stage, ai, reason), a.output, out, errOut, runstore.MaximumDocumentBytes)
-	if canceled := contextExit(ctx, errOut); canceled != 0 {
-		return canceled
-	}
-	return code
+	return writeReviewReport(context.WithoutCancel(ctx), combinedReview(stage, ai, reason), a.output, out, errOut, runstore.MaximumDocumentBytes)
 }
 
 func failAfterStatic(ctx context.Context, stage *engine.StaticStage, report *htmlReviewSource, reason string, failure error, exitCode int, a arguments, out, errOut io.Writer) int {
@@ -195,6 +194,9 @@ func failAfterStatic(ctx context.Context, stage *engine.StaticStage, report *htm
 		if code := showReviewHTML(ctx, report.snapshot, engine.Result{}, engine.RunDetails{StartedAt: report.startedAt}, stage, errOut); code != 0 {
 			return code
 		}
+	}
+	if code := contextExit(ctx, errOut); code != 0 {
+		return code
 	}
 	_, _ = fmt.Fprintln(errOut, failure)
 	return exitCode
