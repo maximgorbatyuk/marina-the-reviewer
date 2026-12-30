@@ -33,7 +33,7 @@ def checksum_for(text: str, name: str) -> str:
         if match and match[2] == name:
             values.append(match[1])
     if len(values) != 1:
-        raise ValueError("Release checksum must name exactly one source archive")
+        raise ValueError(f"Release checksum must name exactly one {name}")
     return values[0]
 
 
@@ -187,6 +187,24 @@ def write_outputs(values, path):
         output.writelines(lines)
 
 
+def release_formula(tag, expected_commit=None):
+    version = release_version(tag)
+    release = api(f"repos/{REPOSITORY}/releases/tags/{tag}")
+    if release["draft"] or release["prerelease"] or release["tag_name"] != tag:
+        raise ValueError("Only a published stable release can update the tap")
+    commit = api(f"repos/{REPOSITORY}/commits/{tag}")["sha"]
+    if expected_commit is not None and commit != expected_commit:
+        raise ValueError("Release tag no longer points to the selected commit")
+    name = f"marina-the-reviewer_{version}_source.tar.gz"
+    with tempfile.TemporaryDirectory(prefix="marina-homebrew-") as directory:
+        gh("release", "download", tag, "--repo", REPOSITORY, "--pattern", "checksums.txt", "--pattern", name, "--dir", directory)
+        root = pathlib.Path(directory)
+        digest = checksum_for((root / "checksums.txt").read_text(), name)
+        if hashlib.sha256((root / name).read_bytes()).hexdigest() != digest:
+            raise ValueError("Downloaded source archive does not match its release checksum")
+    return render(version, commit, digest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
@@ -199,18 +217,7 @@ def main():
     if bool(args.head_sha) != args.merge:
         parser.error("--merge requires --head-sha; other modes do not accept it")
     version = release_version(args.tag)
-    release = api(f"repos/{REPOSITORY}/releases/tags/{args.tag}")
-    if release["draft"] or release["prerelease"] or release["tag_name"] != args.tag:
-        raise ValueError("Only a published stable release can update the tap")
-    commit = api(f"repos/{REPOSITORY}/commits/{args.tag}")["sha"]
-    name = f"marina-the-reviewer_{version}_source.tar.gz"
-    with tempfile.TemporaryDirectory(prefix="marina-homebrew-") as directory:
-        gh("release", "download", args.tag, "--repo", REPOSITORY, "--pattern", "checksums.txt", "--pattern", name, "--dir", directory)
-        root = pathlib.Path(directory)
-        digest = checksum_for((root / "checksums.txt").read_text(), name)
-        if hashlib.sha256((root / name).read_bytes()).hexdigest() != digest:
-            raise ValueError("Downloaded source archive does not match its release checksum")
-    formula = render(version, commit, digest)
+    formula = release_formula(args.tag)
     if not args.publish and not args.merge:
         print(formula, end="")
         return

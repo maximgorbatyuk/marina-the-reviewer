@@ -58,13 +58,18 @@ def release_state(repo=ROOT, main_ref="origin/main") -> dict:
     return {"version": version, "tag": tag, "commit": commit, "exists": False}
 
 
+def release_asset_names(version):
+    return ["checksums.txt", f"marina-the-reviewer_{version}_source.tar.gz"] + [
+        f"marina-the-reviewer_{version}_{system}_{arch}.tar.gz"
+        for system in ("darwin", "linux") for arch in ("arm64", "amd64")
+    ]
+
+
 def release_complete(value, version):
     if not value or value.get("tag_name") != "v" + version or value.get("draft") or value.get("prerelease"):
         return False
-    expected = {"checksums.txt", f"marina-the-reviewer_{version}_source.tar.gz"}
-    expected.update(f"marina-the-reviewer_{version}_{system}_{arch}.tar.gz" for system in ("darwin", "linux") for arch in ("arm64", "amd64"))
     assets = value.get("assets", [])
-    return all(sum(item.get("name") == name and item.get("size", 0) > 0 for item in assets) == 1 for name in expected)
+    return all(sum(item.get("name") == name and item.get("size", 0) > 0 for item in assets) == 1 for name in release_asset_names(version))
 
 
 def existing_release(tag):
@@ -73,7 +78,7 @@ def existing_release(tag):
         return json.loads(result.stdout)
     if "(HTTP 404)" in result.stderr:
         return None
-    raise ValueError("Cannot read the GitHub release; check the Actions token and GitHub availability")
+    raise ValueError("Cannot read the GitHub release; check GitHub authentication and availability")
 
 
 def ci_context(state):
