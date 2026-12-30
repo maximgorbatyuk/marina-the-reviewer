@@ -63,7 +63,7 @@ func (r bundleReview) executePlan(ctx context.Context, plan engine.Plan, cfg con
 		return fail(phaseRecovery, err)
 	}
 	if archive != nil {
-		return r.finish(ctx, bundle, *archive, r.stage)
+		return r.finish(ctx, bundle, *archive, r.stage, &plan)
 	}
 	var result engine.Result
 	if err = ctx.Err(); err != nil {
@@ -96,5 +96,5 @@ func (r bundleReview) executePlan(ctx context.Context, plan engine.Plan, cfg con
 	if err = ctx.Err(); err != nil {
 		return fail(phaseRun, err)
 	}
-	return r.finish(ctx, bundle, finished, r.stage)
+	return r.finish(ctx, bundle, finished, r.stage, &plan)
 }

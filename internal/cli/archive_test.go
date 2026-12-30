@@ -118,7 +118,7 @@ func TestCombinedArchiveStatus(t *testing.T) {
 		testRunDirFlag, run, testArchiveFlag, archive)
 	result := readStaticCombinedTest(t, out)
 	if code != 3 || calls.Load() == 0 ||
-		result.Status != statusPartial || result.Static.Status != string(staticanalysis.Partial) {
+		result.Status != statusPartial || result.Static.Status != staticanalysis.Partial {
 		t.Fatalf("exit %d, requests %d, result %+v, diagnostic %q", code, calls.Load(), result, diagnostic)
 	}
 	assertCombinedArchiveStatus(t, readPublicationFile(t, archive))

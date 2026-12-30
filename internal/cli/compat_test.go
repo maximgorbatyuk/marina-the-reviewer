@@ -41,7 +41,7 @@ func TestModelArchiveRoundTripIsNotAValidatedReview(t *testing.T) {
 	if artifact.Kind != "MarinaArtifact" || artifact.ArtifactType != "ReviewModelOutputArchive" {
 		t.Fatalf("wrong kind: %s", native)
 	}
-	exported := invokeCompat(t, "export", native, 0, "--format", "marina-v3")
+	exported := invokeCompat(t, "export", native, 0)
 	var original, roundTrip any
 	if err := json.Unmarshal(raw, &original); err != nil {
 		t.Fatal(err)

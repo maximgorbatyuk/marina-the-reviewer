@@ -521,6 +521,6 @@
       "policySha256"
     ]
   },
-  "title": "static-review-result",
+  "title": "bundle-static-report",
   "type": "object"
 }

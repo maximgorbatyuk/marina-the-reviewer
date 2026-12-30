@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -165,9 +164,9 @@ func TestBundleManifestCancellationRetainsResult(t *testing.T) {
 			output := &bundleCancelWriter{cancel: cancel}
 			var diag bytes.Buffer
 			code := RunContext(ctx, args, bytes.NewReader(nil), output, &diag)
-			var manifest engine.ArtifactBundle
-			if err := json.Unmarshal(output.Bytes(), &manifest); err != nil || manifest.Entries["static"].Sha256 == "" {
-				t.Fatalf("lost static manifest while publishing it: %v", err)
+			result := decodeNativeTest(t, output.Bytes())
+			if result.Static == nil || len(result.StaticFindings) == 0 && variant == "stopped" {
+				t.Fatal("lost static result while publishing it")
 			}
 			if saved, err := engine.OpenBundle(dir, ""); err != nil || saved.Manifest.FinishedAt == nil {
 				t.Fatalf("retained result is missing: %v", err)

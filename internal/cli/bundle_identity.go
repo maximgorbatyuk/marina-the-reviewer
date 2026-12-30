@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,47 +34,99 @@ func (r bundleReview) saveRouting(ctx context.Context, input bundleAIInputs) (st
 		return phaseConfiguration, err
 	}
 	identity := review.Hash(string(fingerprint))
-	inputName := bundleInvocationFile
+	saved := bundle.Manifest.InvocationSha256
 	if r.stage == nil {
-		if err = saveBundleInvocationIdentity(ctx, bundle, identity, a); err != nil {
-			return phaseIdentity, err
+		if saved == "" {
+			if err = ensureNewBundle(bundle.Directory); err != nil {
+				return phaseIdentity, err
+			}
+		} else if saved != identity {
+			return phaseIdentity, errors.New("saved bundle belongs to a different invocation or resource policy")
 		}
 	} else {
-		inputName = bundleAIInvocationFile
-		saved := bundle.Manifest.AIInvocationSHA256
+		saved = bundle.Manifest.AIInvocationSHA256
 		if saved != "" && saved != identity {
 			return phaseIdentity, errors.New("saved AI invocation differs from the selected provider inputs")
 		}
 	}
-	if err = commitBundleInvocation(ctx, filepath.Join(bundle.Directory, inputName), fingerprint); err != nil {
+	if err = r.commitAIInvocation(ctx, fingerprint, identity); err != nil {
 		return phaseIdentity, err
-	}
-	if r.stage != nil && bundle.Manifest.AIInvocationSHA256 == "" {
-		bundle.Manifest.AIInvocationSHA256 = identity
-		if err = bundle.SaveManifestContext(ctx); err != nil {
-			return phaseIdentity, err
-		}
 	}
 	return "", nil
 }
 
-func saveBundleInvocationIdentity(ctx context.Context, bundle *engine.BundleStore, identity string, a arguments) error {
-	if saved := bundle.Manifest.InvocationSha256; saved != "" {
-		if saved != identity {
-			return errors.New("saved bundle belongs to a different invocation or resource policy")
-		}
-		return nil
-	}
-	if err := ensureNewBundle(bundle.Directory); err != nil {
+func (r bundleReview) commitAIInvocation(ctx context.Context, fingerprint []byte, identity string) error {
+	bundle, a := r.bundle, r.args
+	m := &bundle.Manifest
+	filename := filepath.Join(bundle.Directory, engine.BundleInvocationFile)
+	saved, err := readBundleInvocation(ctx, filename)
+	if err != nil {
 		return err
 	}
-	bundle.Manifest.InvocationSha256 = identity
-	bundle.Manifest.BaseSha, bundle.Manifest.StartSha, bundle.Manifest.HeadSha = a.baseSHA, a.startSHA, a.headSHA
-	return bundle.SaveManifestContext(ctx)
+	if saved != nil && !bytes.Equal(saved, fingerprint) {
+		if r.stage == nil || !bytes.Equal(saved, bundle.StaticInvocationBytes()) {
+			return errors.New("saved invocation input changed")
+		}
+		if err := verifyUnstartedBundleAI(bundle); err != nil {
+			return err
+		}
+	}
+	legacyName := filepath.Join(bundle.Directory, engine.LegacyBundleAIInvocationFile)
+	legacy, err := readBundleInvocation(ctx, legacyName)
+	if err != nil {
+		return err
+	}
+	if legacy != nil && !bytes.Equal(legacy, fingerprint) {
+		return errors.New("saved legacy AI invocation input changed")
+	}
+	if m.InvocationSha256 != identity {
+		updated := *m
+		updated.InvocationSha256 = identity
+		updated.BaseSha, updated.StartSha, updated.HeadSha = a.baseSHA, a.startSHA, a.headSHA
+		if r.stage != nil {
+			updated.AIInvocationSHA256 = identity
+		}
+		// A resume can finish publishing the file only with the committed AI fingerprint.
+		if err := bundle.SaveInvocationManifestContext(ctx, updated); err != nil {
+			return err
+		}
+	}
+	if !bytes.Equal(saved, fingerprint) {
+		if err := runstore.AtomicBytesContext(context.WithoutCancel(ctx), filename, fingerprint); err != nil {
+			return err
+		}
+	}
+	if legacy != nil {
+		return os.Remove(legacyName)
+	}
+	return nil
+}
+
+func saveStaticBundleInvocation(ctx context.Context, bundle *engine.BundleStore) error {
+	data := bundle.StaticInvocationBytes()
+	filename := filepath.Join(bundle.Directory, engine.BundleInvocationFile)
+	saved, err := readBundleInvocation(ctx, filename)
+	if err != nil {
+		return err
+	}
+	if saved == nil {
+		if err := runstore.AtomicBytesContext(ctx, filename, data); err != nil {
+			return err
+		}
+	} else if !bytes.Equal(saved, data) {
+		return errors.New("saved static invocation input changed")
+	}
+	identity := review.Hash(string(data))
+	if bundle.Manifest.InvocationSha256 != identity {
+		updated := bundle.Manifest
+		updated.InvocationSha256 = identity
+		return bundle.SaveInvocationManifestContext(ctx, updated)
+	}
+	return nil
 }
 
 func ensureNewBundle(directory string) error {
-	for _, name := range []string{runPlanFile, bundleInvocationFile, bundleAIInvocationFile, bundleExecutionDir} {
+	for _, name := range []string{runPlanFile, engine.BundleInvocationFile, engine.LegacyBundleAIInvocationFile, bundleExecutionDir} {
 		if _, err := os.Lstat(filepath.Join(directory, name)); !errors.Is(err, os.ErrNotExist) {
 			return errors.New("saved bundle artifacts have no committed identity; they must not be rebuilt")
 		}
@@ -100,16 +153,10 @@ func verifyUnstartedBundleAI(bundle *engine.BundleStore) error {
 	return nil
 }
 
-func commitBundleInvocation(ctx context.Context, filename string, data []byte) error {
+func readBundleInvocation(ctx context.Context, filename string) ([]byte, error) {
 	saved, err := runstore.ReadPrivateContext(ctx, filename, runstore.MaximumDocumentBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		return runstore.AtomicBytesContext(ctx, filename, data)
+		return nil, nil
 	}
-	if err != nil {
-		return err
-	}
-	if string(saved) != string(data) {
-		return errors.New("saved invocation input changed")
-	}
-	return nil
+	return saved, err
 }

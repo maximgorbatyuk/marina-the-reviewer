@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -74,28 +73,19 @@ func TestStaticReviewOutputsSurviveAIRequestFailure(t *testing.T) {
 				t.Fatalf("requested result file is missing: %v", err)
 			}
 			if tc.bundle {
-				var reference struct {
-					Kind, Status string
-					StaticRef    struct{ Sha256 string }
-				}
-				if err := json.Unmarshal(saved, &reference); err != nil || reference.Kind != "ReviewResultReference" ||
-					reference.StaticRef.Sha256 == "" || reference.Status != wantStatus {
-					t.Fatalf("bundle result does not reference static warnings: %s (%v)", saved, err)
-				}
 				bundle, err := engine.OpenBundle(bundleDir, "")
 				if err != nil {
 					t.Fatal(err)
 				}
 				stage, err := bundle.StaticStageContext(t.Context())
 				if err != nil || stage == nil || len(stage.Report.Findings) != 1 ||
-					bundle.Manifest.Entries["static"].Sha256 != reference.StaticRef.Sha256 {
+					bundle.Manifest.Entries["static"].Sha256 == "" {
 					t.Fatalf("bundle lost its static warning: %v", err)
 				}
-			} else {
-				result := readStaticCombinedTest(t, saved)
-				if result.Status != wantStatus || len(result.Static.Findings) != 1 {
-					t.Fatalf("combined result lost the outcome or warning: %s", saved)
-				}
+			}
+			result := readStaticCombinedTest(t, saved)
+			if stdout.Len() != 0 || result.Status != wantStatus || len(result.StaticFindings) != 1 {
+				t.Fatalf("result lost the outcome or warning: %q", result.Status)
 			}
 			pages, err := filepath.Glob(filepath.Join(cwd, "tmp", "*_marinadoreview_report.html"))
 			if err != nil || len(pages) != 1 {

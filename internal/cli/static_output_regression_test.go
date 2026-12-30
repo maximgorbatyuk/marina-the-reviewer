@@ -62,8 +62,8 @@ func TestSavedStaticRetainedOnMissingCredentialOverride(t *testing.T) {
 		t.Fatalf("missing credential: exit %d, requests %d, stdout %d bytes, stderr %q", code, calls.Load(), len(out), stderr)
 	}
 	combined := readStaticCombinedTest(t, out)
-	if combined.AIReason != "provider_configuration_failed" || len(combined.Static.Findings) != 1 || len(combined.AI) != 0 {
-		t.Fatalf("missing credential result: reason %q, static findings %d, AI bytes %d", combined.AIReason, len(combined.Static.Findings), len(combined.AI))
+	if testValue(combined.AIReason) != "provider_configuration_failed" || len(combined.StaticFindings) != 1 || combined.AI != nil {
+		t.Fatalf("missing credential result: reason %q, static findings %d, AI present %t", testValue(combined.AIReason), len(combined.StaticFindings), combined.AI != nil)
 	}
 }
 
@@ -87,13 +87,13 @@ func TestCombinedStaticPublishesWhenCanceledAtOutput(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var out, stderr bytes.Buffer
-	stage := &engine.StaticStage{Report: staticanalysis.Result{Kind: "StaticReviewResult", Status: staticanalysis.Complete}}
-	if code := writeCombinedReview(ctx, stage, nil, "execution_failed", arguments{}, &out, &stderr); code != 0 {
+	stage := &engine.StaticStage{Mode: engine.ModeAll, Report: staticanalysis.Result{Kind: "StaticReviewResult", Status: staticanalysis.Complete}}
+	if code := writeAllReview(ctx, stage, nil, nil, "execution_failed", arguments{}, &out, &stderr); code != 0 {
 		t.Fatalf("could not write the canceled result: %d, %s", code, stderr.String())
 	}
 	report := readStaticCombinedTest(t, out.Bytes())
-	if report.Status != "canceled" || report.AIReason != "canceled" {
-		t.Fatalf("canceled result status %q, reason %q", report.Status, report.AIReason)
+	if report.Status != "canceled" || testValue(report.AIReason) != "canceled" {
+		t.Fatalf("canceled result status %q, reason %q", report.Status, testValue(report.AIReason))
 	}
 }
 

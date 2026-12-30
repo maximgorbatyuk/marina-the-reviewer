@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"slices"
 	"testing"
 )
@@ -22,39 +21,34 @@ max_boolean_operators = 0
 	if code != 10 || stderr != "" {
 		t.Fatalf("Go review: exit %d, stderr %q", code, stderr)
 	}
-	var result struct {
-		Status    string
-		Analyzers []string
-		Findings  []struct {
-			RuleID, Severity, Path, Symbol string
-			Base, Head, Delta              *int
-		}
-	}
-	if err := json.Unmarshal(out, &result); err != nil {
-		t.Fatal(err)
-	}
+	result := decodeStaticTestResult(t, out)
 	want := map[string][2]int{
 		"MAX_FILE_LINES": {4, 9}, "MAX_FUNCTION_LINES": {3, 8}, "MAX_CYCLOMATIC_COMPLEXITY": {1, 4},
 		"MAX_NESTING_DEPTH": {0, 2}, "MAX_PARAMETERS": {1, 2}, "MAX_BOOLEAN_OPERATORS": {0, 1},
 	}
-	if result.Status != "complete" || !slices.Contains(result.Analyzers, "go-ast/v1") || len(result.Findings) != len(want) {
+	if result.Status != "complete" || !slices.Contains(result.Static.Analyzers, "go-ast/v1") || len(result.StaticFindings) != len(want) {
 		t.Fatalf("unexpected Go review result: %+v", result)
 	}
-	for _, f := range result.Findings {
-		pair, ok := want[f.RuleID]
-		if !ok || f.Path != "example.go" || f.Severity != "warning" ||
-			f.Base == nil || *f.Base != pair[0] || f.Head == nil || *f.Head != pair[1] ||
-			f.Delta == nil || *f.Delta != pair[1]-pair[0] {
-			t.Fatalf("unexpected Go finding for %s: %+v", f.RuleID, f)
+	for _, f := range result.StaticFindings {
+		rule := testValue(f.RuleID)
+		pair, ok := want[rule]
+		if !ok || testValue(f.Location.Path) != "example.go" || testValue(f.Severity) != "warning" ||
+			f.Measurement.Base == nil || *f.Measurement.Base != pair[0] || f.Measurement.Head == nil || *f.Measurement.Head != pair[1] ||
+			f.Measurement.Delta == nil || *f.Measurement.Delta != pair[1]-pair[0] {
+			t.Fatalf("unexpected Go finding for %s: %+v", rule, f)
 		}
 		wantSymbol := "changed"
-		if f.RuleID == "MAX_FILE_LINES" {
+		if rule == "MAX_FILE_LINES" {
 			wantSymbol = ""
 		}
-		if f.Symbol != wantSymbol {
-			t.Fatalf("%s symbol = %q, want %q", f.RuleID, f.Symbol, wantSymbol)
+		symbol := ""
+		if f.Symbol != nil {
+			symbol = testValue(f.Symbol.Name)
 		}
-		delete(want, f.RuleID)
+		if symbol != wantSymbol {
+			t.Fatalf("%s symbol = %q, want %q", rule, symbol, wantSymbol)
+		}
+		delete(want, rule)
 	}
 }
 
@@ -65,7 +59,7 @@ func TestStaticGoSyntaxLimitPreservesFormatting(t *testing.T) {
 		t.Fatalf("Go syntax review: exit %d, stderr %q", code, stderr)
 	}
 	result := decodeStaticTestResult(t, out)
-	if result.Status != "partial" || len(result.Findings) != 1 || result.Findings[0].RuleID != "TRAILING_WHITESPACE" {
+	if result.Status != "partial" || len(result.StaticFindings) != 1 || testValue(result.StaticFindings[0].RuleID) != "TRAILING_WHITESPACE" {
 		t.Fatalf("unexpected Go syntax review result: %+v", result)
 	}
 }

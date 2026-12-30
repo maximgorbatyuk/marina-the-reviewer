@@ -1,6 +1,6 @@
 ---
 name: my-review-with-marinadoreview
-description: Use when asked to run or interpret an offline static review, an AI review, or a combined review of local Git changes with marinadoreview.
+description: Use when asked to run an offline static, AI or combined review of local Git changes with marinadoreview, or to interpret its ReviewResult JSON.
 ---
 
 # Local Code Review with marinadoreview
@@ -35,7 +35,7 @@ rtk proxy marinadoreview review --help
 
 If the CLI is missing, report this and provide the installation command `brew install maximgorbatyuk/tap/marina-the-reviewer`. Do not claim a successful run. Check available flags against the installed version.
 
-Use `staticAnalysis.modes`, `staticAnalysis.languages`, and `staticAnalysis.rulesByLanguage` from `capabilities --json` to confirm static support. If the installed version lacks the requested mode, report that an update is required. For a static pass, the CLI reads `.marinadoreview/config.toml` only from its working directory.
+Before starting a review, check that `capabilities --json` reports `nativeReviewResult.kind` as `ReviewResult` and includes the requested mode in `nativeReviewResult.modes`. If it does not, report that the installed CLI does not advertise the unified result for that mode. Use `staticAnalysis.languages` and `staticAnalysis.rulesByLanguage` to check static coverage support. For a static pass, the CLI reads `.marinadoreview/config.toml` from its working directory.
 
 For AI execution, use the configuration and profile already selected by the user. The provider configuration path is resolved from `--config`, then `MARINADOREVIEW_CONFIG`, then the CLI's user configuration file. On macOS this is usually `~/Library/Application Support/marina-the-reviewer/config.json`. On Linux it is `~/.config/marina-the-reviewer/config.json`.
 
@@ -75,7 +75,7 @@ Create a private directory outside the reviewed repository for each new review. 
 review_root="$(rtk proxy mktemp -d /tmp/marinadoreview.XXXXXX)"
 ```
 
-Once the private directory and any policy copy are ready, run a static review as follows. Use `--output` for the JSON report. `--run-dir`, `--archive-output`, and `--events-file` are unavailable in static mode.
+Once the private directory and any policy copy are ready, run a static review as follows. Use `--output` for the JSON report. Standalone static review does not accept `--run-dir`, `--archive-output`, or `--events-file`.
 
 ```sh
 (
@@ -90,6 +90,8 @@ Once the private directory and any policy copy are ready, run a static review as
 ```
 
 For `all` or `ai`, set `--mode` accordingly and add `--run-dir "$review_root/execution"` to retain state for recovery. Add `--config '/absolute/path/to/config.json'` or `--profile PROFILE` when the user selects one. Preserve the configured fallback unless the user requests `--no-fallback` or a different `--fallback-profile`. Do not override provider settings, the prompt, or budgets unnecessarily.
+
+For an artifact-backed review, use `--artifacts-dir "$review_root/bundle"` in place of `--run-dir`. Keep `--output "$review_root/result.json"`. It saves the same review result. The manifest and internal references are in `"$review_root/bundle/bundle.json"`.
 
 A full run uses one `review` command. A separate `prepare` is allowed for offline inspection of the selected source:
 
@@ -108,11 +110,13 @@ An AI request can take a long time: the default per-request timeout is 3300 seco
 
 ## Read the Result and Handle Failures
 
-Check the exit code and read the native result according to its kind.
+Check the exit code and result independently. Every mode writes one unversioned `ReviewResult` to `--output` or stdout. Check `kind`, `mode`, `status`, and the pinned SHAs in `revision`. An early error may leave no result. Read stderr in that case.
 
-- `StaticReviewResult` contains `status`, `checkedFiles`, `coverage`, and `findings`. Use each finding's `ruleId`, `severity`, `path`, `range`, and `message`. Include the measured values and threshold when present. Read file and rule coverage for skipped or limited checks.
-- `CombinedReviewResult` contains the static report under `static`, an optional `ai` result, and `aiReason` when available. Report the static findings even when AI stopped at the threshold, failed, or was interrupted.
-- `ReviewResult` contains the AI findings under `result.findings`. Use `status`, `result.isComplete`, `result.checkedBlockIds`, and `result.limitations` to describe AI coverage. Present validated findings with their severity, path, source lines, and evidence. Exclude rejected candidates from the findings.
+- Read `staticFindings`, `aiFindings`, and `securityFindings` from the top level. They share one `Finding` shape. Keep independently reported findings in their source groups.
+- Use `ruleId`, `severity`, `title`, and `message` when present. Use `location.path`, `location.base.range`, and `location.head.range` to cite the relevant revision and line. Include `location.related` when it helps explain the finding. Ranges are one-based with an exclusive end. A finding can have a path without a line, or no location at all.
+- Include `measurement` values and thresholds for static findings and `evidence[].quote` and `evidence[].position` for accepted AI evidence where available. Keep known zero and false values. Treat null as unavailable and an empty array as an empty collection.
+- Read `static.checkedFiles` and `static.coverage` for local coverage, and `ai.status`, `ai.result.isComplete`, `ai.result.checkedBlockIds`, and `ai.result.limitations` for AI coverage when the stages are present. Report the available static findings even when AI stops, fails, or is interrupted. Use `aiReason` when available. Present accepted findings from `aiFindings` and describe rejected candidates only as part of the audit.
+- Check `securityCoverage` before describing security coverage. When its status is `skipped`, an empty `securityFindings` array does not establish that security checks passed.
 
 Exit code `0` indicates successful completion, including a skipped static pass when there are no eligible files. Code `3` indicates a partial review. Code `10` indicates a completed review that reached `--fail-on` or a stop before AI in a non-partial review. Check `aiReason` and the report status to distinguish these cases. Code `2` indicates an argument or configuration error, `4` an AI failure without a completed batch, `5` a source, contract, state, or output error, `124` a deadline, and `130` cancellation. A complete review may contain findings. An empty list with incomplete coverage only describes the evidence that was checked.
 
@@ -134,6 +138,8 @@ rtk proxy marinadoreview run \
 ```
 
 Pass the same `--config` if needed. `run` uses the plan's fixed source, routing, and budgets; profile or model overrides are not allowed. Do not automatically repeat a request with an unknown outcome. If recovery is impossible, report the cause and retain the artifacts. A new paid run after an unknown outcome requires a separate user decision. Once the CLI's bounded attempts are exhausted, do not add an unbounded retry loop.
+
+For an existing artifact bundle, use `archive --artifacts-dir "$review_root/bundle"` for offline inspection. If resumable, repeat the original `review` command with the same pins, inputs and artifact directory. Use `result.json` for findings and `bundle.json` for saved state references.
 
 ## Return the Report
 

@@ -1,0 +1,47 @@
+{
+  "source": "security",
+  "id": null,
+  "ruleId": "EXAMPLE_ADVISORY",
+  "language": null,
+  "severity": "error",
+  "confidence": null,
+  "title": "Dependency advisory",
+  "message": "The fixture dependency is affected.",
+  "fingerprint": null,
+  "location": null,
+  "symbol": null,
+  "measurement": null,
+  "review": null,
+  "evidence": [],
+  "security": {
+    "category": "dependency",
+    "change": "introduced",
+    "originalSeverity": "HIGH",
+    "detectors": ["fixture"],
+    "cweIds": [],
+    "advisories": [
+      {
+        "id": "EXAMPLE-ADVISORY",
+        "publisher": "fixture",
+        "snapshotId": null,
+        "status": null,
+        "type": null,
+        "affectedRange": null,
+        "fixedVersion": null,
+        "aliases": [],
+        "related": [],
+        "upstream": [],
+        "links": [],
+        "ratings": [{"source": "fixture", "version": null, "vector": null, "score": 0}],
+        "kev": {"listed": false, "listedAt": null, "snapshotDate": null}
+      }
+    ],
+    "component": {
+      "ecosystem": "go", "name": "fixture.example.invalid/sample", "purl": null,
+      "version": "0.0.1", "provenance": null
+    },
+    "artifact": {
+      "kind": "manifest", "digest": null, "platform": null, "distribution": null, "distributionVersion": null
+    }
+  }
+}

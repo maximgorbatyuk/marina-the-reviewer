@@ -138,6 +138,9 @@ func showCapabilities(out, errOut io.Writer) int {
 		"sourceSelectionVersion":        review.CurrentSelectionVersion,
 		"nonJavaFallback":               true,
 		"resume":                        true,
+		"nativeReviewResult": map[string]any{
+			"kind": "ReviewResult", "modes": []engine.ReviewMode{engine.ModeAI, engine.ModeStatic, engine.ModeAll},
+		},
 		"staticAnalysis": map[string]any{
 			"modes":           []engine.ReviewMode{engine.ModeAI, engine.ModeStatic, engine.ModeAll},
 			"languages":       languages,
@@ -250,24 +253,8 @@ func validateNativeInput(command string, a arguments) error {
 		return errors.New("stdin can supply only one JSON or prompt document; " +
 			"use a private token file or environment variable")
 	}
-	if err := validateNativeFormat(command, a.format); err != nil {
-		return err
-	}
 	if a.batchIndex < 0 || a.eventsFile == stdioPath {
 		return errors.New("invalid batch index or event output path")
-	}
-	return nil
-}
-
-func validateNativeFormat(command, format string) error {
-	if format != formatNative && format != formatMarinaV3 {
-		return errors.New("unsupported output format")
-	}
-	if format == formatMarinaV3 {
-		switch command {
-		case commandPrepare, commandConfigInit, commandCompatImport:
-			return errors.New("this command creates a native document; export a plan or result for Marina")
-		}
 	}
 	return nil
 }
@@ -327,8 +314,6 @@ const (
 	commandCompatExport               = "compat-export"
 	stdioPath                         = "-"
 	exportDirRequiresBundleArchive    = "--export-dir requires archive --artifacts-dir"
-	formatMarinaV3                    = "marina-v3"
-	formatNative                      = "native"
 	kindReviewDocument                = engine.DocumentKind
 	kindReviewSnapshot                = engine.SnapshotKind
 	jsonSchemaVersion                 = "schemaVersion"

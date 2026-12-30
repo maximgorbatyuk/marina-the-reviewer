@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/reviewoutput"
 )
 
 func TestStaticReviewProcess(t *testing.T) {
@@ -108,14 +109,11 @@ type staticTestResult struct {
 	}
 }
 
-func decodeStaticTestResult(t *testing.T, out []byte) staticTestResult {
+func decodeStaticTestResult(t *testing.T, out []byte) reviewoutput.Result {
 	t.Helper()
-	var result staticTestResult
-	if err := json.Unmarshal(out, &result); err != nil {
-		t.Fatalf("offline result must be one JSON document: %v, output=%q", err, out)
-	}
-	if result.Kind != "StaticReviewResult" {
-		t.Fatalf("unexpected document kind: %q", result.Kind)
+	result := decodeNativeTest(t, out)
+	if result.Mode != "static" || result.Static == nil {
+		t.Fatalf("expected static result: %q", result.Mode)
 	}
 	return result
 }
@@ -142,7 +140,7 @@ func TestStaticConfigCWD(t *testing.T) {
 				t.Fatalf("exit %d, stderr %q", code, stderr)
 			}
 			result := decodeStaticTestResult(t, out)
-			if result.Status != "complete" || result.CheckedFiles != 1 || len(result.Findings) != tc.want {
+			if result.Status != "complete" || result.Static.CheckedFiles != 1 || len(result.StaticFindings) != tc.want {
 				t.Fatalf("unexpected static result: %+v", result)
 			}
 			if tc.want == 0 {
@@ -151,8 +149,8 @@ func TestStaticConfigCWD(t *testing.T) {
 				}
 				return
 			}
-			if result.Findings[0].RuleID != "MAX_LINE_LENGTH" {
-				t.Fatalf("unexpected finding: %+v", result.Findings[0])
+			if testValue(result.StaticFindings[0].RuleID) != "MAX_LINE_LENGTH" {
+				t.Fatalf("unexpected finding: %+v", result.StaticFindings[0])
 			}
 			if original == nil {
 				original = out
@@ -165,7 +163,7 @@ func TestStaticConfigCWD(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, stderr := runStaticTestCLI(t, configured, args...)
-	if code != 0 || len(decodeStaticTestResult(t, out).Findings) != 0 {
+	if code != 0 || len(decodeStaticTestResult(t, out).StaticFindings) != 0 {
 		t.Fatalf("removed configuration: exit %d, stderr %q", code, stderr)
 	}
 }
@@ -188,11 +186,11 @@ func TestStaticReviewOffline(t *testing.T) {
 		t.Fatalf("offline review exit %d, stderr %q, requests %d", code, stderr, calls.Load())
 	}
 	result := decodeStaticTestResult(t, out)
-	if result.Status != "complete" || result.CheckedFiles != 6 || len(result.Findings) != 6 {
+	if result.Status != "complete" || result.Static.CheckedFiles != 6 || len(result.StaticFindings) != 6 {
 		t.Fatalf("unexpected mixed report: %+v", result)
 	}
-	for _, finding := range result.Findings {
-		if finding.Path == "unknown.py" || finding.RuleID != "MAX_LINE_LENGTH" {
+	for _, finding := range result.StaticFindings {
+		if testValue(finding.Location.Path) == "unknown.py" || testValue(finding.RuleID) != "MAX_LINE_LENGTH" {
 			t.Fatalf("unexpected finding: %+v", finding)
 		}
 	}
@@ -209,7 +207,7 @@ func TestStaticReviewOffline(t *testing.T) {
 		t.Fatalf("unsupported-only exit %d, stderr %q", code, stderr)
 	}
 	result = decodeStaticTestResult(t, out)
-	if result.Status != "skipped" || result.Reason != "unsupported_language" || result.CheckedFiles != 0 || len(result.Findings) != 0 {
+	if result.Status != "skipped" || testValue(result.Static.Reason) != "unsupported_language" || result.Static.CheckedFiles != 0 || len(result.StaticFindings) != 0 {
 		t.Fatalf("unsupported-only report: %+v", result)
 	}
 }

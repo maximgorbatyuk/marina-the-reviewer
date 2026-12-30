@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,20 +56,18 @@ func TestStaticExclusionsWithNoReadableSources(t *testing.T) {
 			if exit != test.exit || diagnostic != "" {
 				t.Fatalf("review returned %d, want %d; diagnostic %q", exit, test.exit, diagnostic)
 			}
-			var result staticanalysis.Result
-			if err := json.Unmarshal(output, &result); err != nil {
-				t.Fatal(err)
-			}
+			wire := decodeStaticTestResult(t, output)
+			result := wire.Static
 			wantPolicy := test.coverageReason != "unsupported_language" && test.coverageReason != "deleted_source"
-			if (result.Policy != nil) != wantPolicy || (result.PolicySha256 != "") != wantPolicy ||
-				wantPolicy && result.PolicySha256 != result.Policy.Hash() {
-				t.Errorf("unexpected policy for %s: %+v, %q", test.path, result.Policy, result.PolicySha256)
+			if (result.Policy != nil) != wantPolicy || (result.PolicySha256 != nil) != wantPolicy ||
+				wantPolicy && testValue(result.PolicySha256) != staticanalysis.Policy(*result.Policy).Hash() {
+				t.Errorf("unexpected policy for %s: %+v, %q", test.path, result.Policy, testValue(result.PolicySha256))
 			}
-			if result.Status != test.status || result.Reason != test.resultReason || result.CheckedFiles != 0 ||
-				len(result.Analyzers) != 0 || len(result.Findings) != 0 {
+			if result.Status != test.status || testValue(result.Reason) != test.resultReason || result.CheckedFiles != 0 ||
+				len(result.Analyzers) != 0 || len(wire.StaticFindings) != 0 {
 				t.Fatalf("unexpected report for a diff with no readable sources: %+v", result)
 			}
-			if len(result.Coverage) != 1 || result.Coverage[0].Status != test.coverageStatus || result.Coverage[0].Reason != test.coverageReason {
+			if len(result.Coverage) != 1 || result.Coverage[0].Status != test.coverageStatus || testValue(result.Coverage[0].Reason) != test.coverageReason {
 				t.Fatalf("unexpected coverage: %+v", result.Coverage)
 			}
 		})

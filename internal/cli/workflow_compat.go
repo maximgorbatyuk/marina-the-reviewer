@@ -39,18 +39,14 @@ func (w nativeWorkflow) validate(ctx context.Context) int {
 	if e != nil {
 		return w.fail(e, 5)
 	}
-	var value any = result
-	if a.format == formatNative {
-		status := statusComplete
-		if !result.IsComplete {
-			status = statusPartial
-		}
-		value = engine.Result{
-			SchemaVersion: 1, Kind: "ReviewResult", Producer: engine.Identity(), Compatibility: engine.Contract(),
-			RunID: a.runID, PassID: a.passID, Status: status, Result: result, Attempts: []engine.Attempt{},
-		}
+	status := statusComplete
+	if !result.IsComplete {
+		status = statusPartial
 	}
-	return w.publish(ctx, value)
+	return w.publish(ctx, engine.Result{
+		SchemaVersion: 1, Kind: "ReviewResult", Producer: engine.Identity(), Compatibility: engine.Contract(),
+		RunID: a.runID, PassID: a.passID, Status: status, Result: result, Attempts: []engine.Attempt{},
+	})
 }
 
 func (w nativeWorkflow) importDocument(ctx context.Context) int {

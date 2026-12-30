@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -105,6 +106,10 @@ func TestBundleReviewUsesOneCommandAndNeverRepeatsCompletedInference(t *testing.
 		if code := Run(arguments, &bytes.Buffer{}, &output, &diagnostic); code != 0 {
 			t.Fatalf("exit %d: %s", code, diagnostic.String())
 		}
+		if arguments[0] == "review" {
+			decodeNativeTest(t, output.Bytes())
+			return readBundleManifestTest(t, arguments[slices.Index(arguments, "--artifacts-dir")+1])
+		}
 		var result engine.ArtifactBundle
 		if err := json.Unmarshal(output.Bytes(), &result); err != nil {
 			t.Fatal(err)
@@ -118,6 +123,7 @@ func TestBundleReviewUsesOneCommandAndNeverRepeatsCompletedInference(t *testing.
 	if first.Mode != "" || first.Entries["static"].Sha256 != "" || first.AIInvocationSHA256 != "" {
 		t.Fatal("explicit AI changed the legacy artifact contract")
 	}
+	assertBundleInvocation(t, artifacts, first, 2)
 	t.Setenv("MTR_BUNDLE_TEST_TOKEN", "synthetic-rotated-token")
 	legacyArgs := append([]string{"review"}, args[3:]...)
 	second := invoke(legacyArgs)
@@ -168,7 +174,8 @@ func TestBundleReviewUsesOneCommandAndNeverRepeatsCompletedInference(t *testing.
 		t.Fatal("offline archive required credentials or repeated inference")
 	}
 	exported := filepath.Join(directory, "exported")
-	invoke([]string{"archive", "--artifacts-dir", artifacts, "--export-dir", exported})
+	export := invoke([]string{"archive", "--artifacts-dir", artifacts, "--export-dir", exported})
+	assertBundleInvocation(t, exported, export, 2)
 	if _, err = os.Stat(filepath.Join(exported, "execution")); !os.IsNotExist(err) {
 		t.Fatal("public export copied private execution state")
 	}

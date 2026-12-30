@@ -168,7 +168,7 @@ func TestGitToReviewAndResume(t *testing.T) {
 		t.Fatal("planning changed snapshot identity or contacted the provider")
 	}
 	result := invoke("run", "--input", plan, "--config", conf, "--run-dir", runDir, "--archive-output", archivePath)
-	if result["status"] != "complete" || result["kind"] != "ReviewResult" || result["schemaVersion"] != float64(1) {
+	if result["status"] != "complete" || result["kind"] != "ReviewResult" || result["schemaVersion"] != nil || result["mode"] != "ai" {
 		t.Fatalf("result: %v", result)
 	}
 	checkRequest := func() {
@@ -187,7 +187,7 @@ func TestGitToReviewAndResume(t *testing.T) {
 	}
 	checkRequest()
 	resumed := invoke("run", "--input", plan, "--config", conf, "--run-dir", runDir)
-	if calls.Load() != 1 || resumed["status"] != "complete" || !reflect.DeepEqual(resumed["result"], result["result"]) {
+	if calls.Load() != 1 || resumed["status"] != "complete" || !reflect.DeepEqual(resumed["ai"], result["ai"]) || !reflect.DeepEqual(resumed["aiFindings"], result["aiFindings"]) {
 		t.Fatalf("resume changed the result or contacted the provider: %d requests", calls.Load())
 	}
 	var usageOut, usageErr bytes.Buffer
@@ -206,7 +206,9 @@ func TestGitToReviewAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	var archive map[string]any
-	if err = json.Unmarshal(archiveBytes, &archive); err != nil || archive["kind"] != "ReviewExecutionArchive" || archive["runId"] != result["runId"] || archive["planFileSha256"] == "" {
+	aiResult, ok := result["ai"].(map[string]any)
+	if err = json.Unmarshal(archiveBytes, &archive); err != nil || !ok || archive["kind"] != "ReviewExecutionArchive" ||
+		archive["runId"] != aiResult["runId"] || archive["planFileSha256"] == "" {
 		t.Fatalf("execution archive: %v", err)
 	}
 	planBytes, err := os.ReadFile(plan)
@@ -221,11 +223,11 @@ func TestGitToReviewAndResume(t *testing.T) {
 	if archive["planFileSha256"] != hex.EncodeToString(planDigest[:]) {
 		t.Fatal("archive plan file hash differs from saved plan bytes")
 	}
-	marinaPlan := invoke("compat", "export", "--input", plan, "--format", "marina-v3")
+	marinaPlan := invoke("compat", "export", "--input", plan)
 	if marinaPlan["version"] != float64(3) || marinaPlan["kind"] != nil {
 		t.Fatal("plan export is not Marina v3")
 	}
-	batch := invoke("compat", "export", "--input", plan, "--batch", "1", "--format", "marina-v3")
+	batch := invoke("compat", "export", "--input", plan, "--batch", "1")
 	if batch["input"] == nil || batch["inputSha256"] == nil {
 		t.Fatal("batch export missing input identity")
 	}
@@ -306,10 +308,22 @@ func TestGitToReviewAndResume(t *testing.T) {
 		}
 	})
 	t.Setenv("MTR_TEST_CLI_KEY", "synthetic-test-key")
-	directResult := invoke(append([]string{"review", "--format", "marina-v3", "--config", conf, "--run-dir", filepath.Join(dir, "direct")}, pins...)...)
+	directResult := invoke(append([]string{"review", "--mode", "ai", "--config", conf, "--run-dir", filepath.Join(dir, "direct")}, pins...)...)
 	checkRequest()
-	if calls.Load() != 2 || !reflect.DeepEqual(directResult, result["result"]) {
-		t.Fatalf("direct Marina v3 review changed the result or request count: %d requests", calls.Load())
+	export := func(result map[string]any, name string) map[string]any {
+		t.Helper()
+		raw, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return invoke("compat", "export", "--input", path)
+	}
+	if calls.Load() != 2 || !reflect.DeepEqual(export(directResult, "direct.json"), export(result, "native.json")) {
+		t.Fatalf("Marina export changed the result or request count: %d requests", calls.Load())
 	}
 }
 

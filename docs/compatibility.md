@@ -18,6 +18,13 @@ Source selection version 3 adds Go analysis without changing the response schema
 
 Stored DTO enums are numeric; the AI wire projection uses string values. Imports accept camelCase and PascalCase C# DTO properties. Shared restoration checks base/start/head, manifest and graph identity. A standalone document does not expose its external artifact UUID, so content checks cannot prove database ownership of that UUID.
 
+`compat export --input result.json` accepts the
+[native review result](review-result.md) alongside the previously supported
+plans, results and imported artifacts. It uses `ai.result` and `aiFindings`
+to reconstruct the existing Marina batch result. Missing required AI data,
+including coordinates or quotes that cannot be reconstructed, produces an
+error. Static and security findings are outside that protocol.
+
 To regenerate with .NET 10 and the pinned source:
 
 ```sh

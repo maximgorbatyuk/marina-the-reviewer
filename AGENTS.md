@@ -15,6 +15,13 @@
 - Comments explain a necessary reason, use Simplified Technical English, and stay within two sentences.
 - Before release, run `make verify`, script tests, packaging checks and offline smoke tests. Do not report runtime or release success from source inspection alone.
 
+## Native JSON review output
+
+- Use exactly one unversioned public native JSON review result in every mode. Omit `schemaVersion` from the result. Apply the same contract directly to every invocation, independent of flags or negotiation.
+- Use one public `Finding` schema for `staticFindings`, `aiFindings`, `securityFindings`, and findings from future sources. Emit every declared key with its documented JSON type and meaning. Use explicit `null` for unavailable or inapplicable values and apply the same rule to populated nested objects.
+- Retain each finding when data is missing. Use only real IDs, locations, and evidence. Keep detailed scanner metadata and coverage in the redacted security report, outside finding items.
+- Preserve existing field names, types, meanings, and exit-code behavior where compatible with the unified contract. When the contract changes, update the published schema and add migration notes for consumers. Test the result across review modes and verify finding keys, types, explicit `null`, and populated nested objects across sources.
+
 ## Publish a new version to Homebrew
 
 Follow these steps for a requested release. Run commands from this tool's checkout. Replace `X.Y.Z`, `RELEASE_PR`, and `RELEASE_RUN_ID` with the selected version and the actual GitHub IDs. Check [RELEASING.md](RELEASING.md), `.github/workflows/release.yml`, `.github/workflows/homebrew.yml`, and the release scripts if this process changes.
