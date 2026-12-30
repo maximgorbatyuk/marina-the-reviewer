@@ -857,7 +857,7 @@ func sourceLineCount(s *SourceSnapshot) int {
 	if s == nil {
 		return 0
 	}
-	return len(lines(s.Content))
+	return strings.Count(s.Content, "\n") + 1
 }
 func sliceContains(s *CodeSlice, inner CodeSlice) bool {
 	return s != nil && s.Path == inner.Path && s.Revision == inner.Revision && s.StartLine <= inner.StartLine && s.EndLine >= inner.EndLine

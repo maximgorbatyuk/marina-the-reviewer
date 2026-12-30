@@ -1,0 +1,4 @@
+max_line_length = 90
+
+[languages.go]
+max_line_length = 100

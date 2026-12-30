@@ -98,16 +98,9 @@ func DefaultPath() (string, error) {
 
 // Load validates configuration before it can supply routing and authorization settings.
 func Load(path string) (Config, error) {
-	info, err := os.Lstat(path)
+	f, info, err := openConfig(path)
 	if err != nil {
-		return Config{}, fmt.Errorf("cannot open provider configuration: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return Config{}, errors.New("provider configuration must be a regular file")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return Config{}, fmt.Errorf("cannot open provider configuration: %w", err)
+		return Config{}, err
 	}
 	defer func() { _ = f.Close() }()
 	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
@@ -128,6 +121,45 @@ func Load(path string) (Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func openConfig(path string) (*os.File, os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot open provider configuration: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, errors.New("provider configuration must be a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot open provider configuration: %w", err)
+	}
+	return f, info, nil
+}
+
+// FileCredentialPaths reads only the file references needed to protect output paths before routing.
+func FileCredentialPaths(path string) []string {
+	f, _, err := openConfig(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	var metadata struct {
+		Profiles map[string]struct {
+			APIKeyFile string `json:"apiKeyFile"`
+		} `json:"profiles"`
+	}
+	if json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&metadata) != nil {
+		return nil
+	}
+	var paths []string
+	for _, profile := range metadata.Profiles {
+		if profile.APIKeyFile != "" {
+			paths = append(paths, profile.APIKeyFile)
+		}
+	}
+	return paths
 }
 
 // Init creates an example configuration without overwriting an existing file.

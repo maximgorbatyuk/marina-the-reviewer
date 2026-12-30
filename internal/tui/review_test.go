@@ -1,11 +1,17 @@
 package tui
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -16,23 +22,160 @@ import (
 
 func TestInteractiveReviewSelection(t *testing.T) {
 	m := testModel(t)
+	config := []byte(`{"version":1,"routing":{"primary":"local"},"profiles":{"local":{"baseUrl":"http://127.0.0.1:1","model":"fake","contextLength":65536}}}`)
+	if err := os.WriteFile(m.path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
 	m.openReview()
-	m.Update(reviewBranchesLoaded{id: m.review.id, root: "/repo", branches: []review.Branch{{Name: "main", Ref: "refs/heads/main", SHA: strings.Repeat("a", 40)}, {Name: "work", Ref: "refs/heads/work", SHA: strings.Repeat("b", 40), Current: true}}})
+	base := review.Branch{Name: "main", Ref: "refs/heads/main", SHA: strings.Repeat("a", 40)}
+	head := review.Branch{Name: "work", Ref: "refs/heads/work", SHA: strings.Repeat("b", 40), Current: true}
+	m.Update(reviewBranchesLoaded{id: m.review.id, root: "/repo", branches: []review.Branch{base, head}})
 	if m.screen != reviewHeadScreen || m.pickerSelected != 1 {
 		t.Fatal("current branch not selected")
 	}
 	m.Update(key(tea.KeyEnter, ""))
-	if m.screen != reviewBaseScreen || m.review.head.Name != "work" {
+	if m.screen != reviewBaseScreen || m.review.head != head {
 		t.Fatal("head not selected")
 	}
 	m.Update(tea.PasteMsg{Content: "main"})
 	if len(m.reviewChoices()) != 1 {
 		t.Fatal("paste did not filter branches")
 	}
+	m.Update(key(tea.KeyEnter, ""))
+	if m.screen != reviewConfirmScreen || m.review.base != base || m.review.head != head || m.review.cancel != nil {
+		t.Fatal("branch selection changed a pinned revision or started review before confirmation")
+	}
+	m.Update(key(tea.KeyEsc, ""))
+	if m.screen != reviewBaseScreen || m.review.cancel != nil {
+		t.Fatal("escape did not leave confirmation without starting review")
+	}
 	m.Update(key(tea.KeyEsc, ""))
 	if m.screen != reviewHeadScreen {
 		t.Fatal("escape did not return to head")
 	}
+}
+
+func TestInteractiveReviewRunsOnConfirmedCommits(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		reviewTestGit(t, repo, args...)
+	}
+	commit := func(value string) {
+		t.Helper()
+		source := "package example\nfunc value() string { return " + value + " }\n"
+		if err := os.WriteFile(filepath.Join(repo, "sample.go"), []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "sample.go")
+		git("commit", "-qm", "fixture")
+	}
+	git("init", "--initial-branch=main", "-q")
+	commit(`"base"`)
+	git("checkout", "-qb", "work")
+	commit(`"confirmed"`)
+
+	type submittedReview struct {
+		BaseSHA string `json:"baseSha"`
+		HeadSHA string `json:"headSha"`
+		Batch   struct {
+			Blocks []struct {
+				ID     string           `json:"id"`
+				Before review.CodeSlice `json:"before"`
+				After  review.CodeSlice `json:"after"`
+			} `json:"blocks"`
+		} `json:"batch"`
+	}
+	var submitted atomic.Pointer[submittedReview]
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var request struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		if len(request.Messages) < 2 {
+			t.Error("provider request has no user message")
+			http.Error(w, "missing message", http.StatusBadRequest)
+			return
+		}
+		var input submittedReview
+		if err := json.Unmarshal([]byte(request.Messages[1].Content), &input); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid user message", http.StatusBadRequest)
+			return
+		}
+		submitted.Store(&input)
+		ids := make([]string, 0, len(input.Batch.Blocks))
+		for _, block := range input.Batch.Blocks {
+			ids = append(ids, block.ID)
+		}
+		response, err := json.Marshal(map[string]any{"checkedBlockIds": ids, "findings": []any{}, "strengths": []any{}, "unconfirmedDependencies": []any{}})
+		if err == nil {
+			err = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": string(response)}, "finish_reason": "stop"}}})
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("MTR_TEST_TUI_KEY", "synthetic-test-key")
+	config := `{"version":1,"routing":{"primary":"local"},"profiles":{"local":{"baseUrl":"` + server.URL + `","model":"fake","apiKeyEnv":"MTR_TEST_TUI_KEY","contextLength":65536}}}`
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	t.Chdir(repo)
+	m := newModel(ctx, configPath)
+	loadBranches := m.openReview()
+	m.Update(loadBranches())
+	m.Update(key(tea.KeyEnter, ""))
+	m.Update(tea.PasteMsg{Content: "main"})
+	m.Update(key(tea.KeyEnter, ""))
+	if m.screen != reviewConfirmScreen || m.review.head.Name != "work" || m.review.base.Name != "main" || calls.Load() != 0 {
+		t.Fatalf("review did not reach confirmation before submitting: %s", m.notice)
+	}
+	headSHA, baseSHA := m.review.head.SHA, m.review.base.SHA
+	git("update-ref", "refs/heads/main", headSHA)
+	commit(`"advanced"`)
+	_, command := m.Update(key(tea.KeyEnter, ""))
+	if command == nil {
+		t.Fatal("confirming review did not start the worker")
+	}
+	deferred, ok := command().(tea.BatchMsg)
+	if !ok || len(deferred) == 0 {
+		t.Fatal("confirming review did not return its worker command")
+	}
+	var finished reviewFinished
+	for _, next := range deferred {
+		if finished, ok = next().(reviewFinished); ok {
+			break
+		}
+	}
+	if !ok || finished.err != nil || finished.empty || finished.result.Status != "complete" || calls.Load() != 1 {
+		t.Fatalf("confirmed review did not complete with one request: %v, count=%d", finished.err, calls.Load())
+	}
+	input := submitted.Load()
+	if input == nil || input.HeadSHA != headSHA || input.BaseSHA != baseSHA {
+		t.Fatal("provider request did not use the confirmed commits")
+	}
+	for _, block := range input.Batch.Blocks {
+		if block.Before.Path == "sample.go" && block.After.Path == "sample.go" &&
+			strings.Contains(block.Before.Content, `return "base"`) &&
+			strings.Contains(block.After.Content, `return "confirmed"`) {
+			return
+		}
+	}
+	t.Fatal("provider request did not use the confirmed source")
 }
 
 func TestInteractiveReviewReasoningAndStaleMessages(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/ai"
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/config"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/runstore"
 )
@@ -31,10 +32,12 @@ type ExecutionArchive struct {
 	StartSha       string           `json:"startSha"`
 	HeadSha        string           `json:"headSha"`
 	Status         string           `json:"status"`
+	ReviewStatus   string           `json:"reviewStatus,omitempty"`
 	StartedAt      time.Time        `json:"startedAt"`
 	Result         Result           `json:"result"`
 	Works          []ArchiveWork    `json:"works"`
 	Attempts       []ArchiveAttempt `json:"attempts"`
+	Static         *StaticStage     `json:"static,omitempty"`
 }
 
 // ArchiveWork preserves the state of each work item so archive readers can explain incomplete runs.
@@ -108,16 +111,19 @@ func (archive ExecutionArchive) Write(path string) error {
 
 // ExportArchive validates saved run state before constructing an execution archive.
 func ExportArchive(directory string) (ExecutionArchive, error) {
-	raw, err := runstore.ReadPrivate(filepath.Join(directory, "plan.json"), runstore.MaximumDocumentBytes)
+	return ExportArchiveWithRouteCheck(directory, nil)
+}
+
+// ExportArchiveWithRouteCheck checks saved credential references before archive storage is opened.
+func ExportArchiveWithRouteCheck(directory string, check func(config.Route) error) (ExecutionArchive, error) {
+	plan, raw, err := readArchivePlan(directory)
 	if err != nil {
 		return ExecutionArchive{}, err
 	}
-	var plan Plan
-	if json.Unmarshal(raw, &plan) != nil {
-		return ExecutionArchive{}, errors.New("saved plan is invalid")
-	}
-	if err = plan.Validate(); err != nil {
-		return ExecutionArchive{}, err
+	if check != nil {
+		if err = check(plan.Route); err != nil {
+			return ExecutionArchive{}, err
+		}
 	}
 	encoded, err := json.Marshal(plan)
 	if err != nil {
@@ -139,29 +145,55 @@ func ExportArchive(directory string) (ExecutionArchive, error) {
 	if err = validateArchiveAttempts(saved); err != nil {
 		return ExecutionArchive{}, err
 	}
+	result := finish(plan, saved)
 	archive := ExecutionArchive{SchemaVersion: ExecutionArchiveVersion, Kind: "ReviewExecutionArchive", Producer: Identity(),
 		Compatibility: Contract(), RunID: plan.RunID, PassID: plan.PassID, PlanHash: planHash, PlanFileSha256: review.Hash(string(raw)),
 		BaseSha: plan.Document.BaseSha, StartSha: plan.Document.StartSha, HeadSha: plan.Document.HeadSha,
-		Status: finish(plan, saved).Status, StartedAt: saved.StartedAt, Result: finish(plan, saved),
-		Works: []ArchiveWork{}, Attempts: append([]ArchiveAttempt{}, saved.ArchiveAttempts...)}
+		Status: executionStatus(saved, result.Status), StartedAt: saved.StartedAt, Result: result,
+		Works: []ArchiveWork{}, Attempts: append([]ArchiveAttempt{}, saved.ArchiveAttempts...), Static: plan.Static}
 	for _, item := range saved.Works {
 		archive.Works = append(archive.Works, ArchiveWork{WorkID: item.ID, ParentWorkID: item.ParentID, Role: item.Role,
 			Prepared: item.Prepared, Result: item.Result, Failure: item.Failure, Superseded: item.Superseded, InFlight: item.InFlight})
-		if item.InFlight || strings.HasPrefix(item.Failure, "interrupted_request:") {
-			archive.Status = "unknown"
-		}
 	}
 	for i := range archive.Attempts {
 		if archive.Attempts[i].OutcomeUnknown {
-			archive.Status = "unknown"
 			archive.Attempts[i].Code = "interrupted_request"
 		}
+	}
+	if plan.Static != nil {
+		archive.ReviewStatus = ReviewStatus(plan.Static, archive.Status, "")
 	}
 	encoded, err = json.Marshal(archive)
 	if err != nil || len(encoded) > runstore.MaximumExecutionDocumentBytes {
 		return ExecutionArchive{}, errors.New("execution archive exceeds the document size limit or cannot be encoded")
 	}
 	return archive, nil
+}
+
+func readArchivePlan(directory string) (Plan, []byte, error) {
+	raw, err := runstore.ReadPrivate(filepath.Join(directory, "plan.json"), runstore.MaximumDocumentBytes)
+	if err != nil {
+		return Plan{}, nil, err
+	}
+	var plan Plan
+	if json.Unmarshal(raw, &plan) != nil {
+		return Plan{}, nil, errors.New("saved plan is invalid")
+	}
+	return plan, raw, plan.Validate()
+}
+
+func executionStatus(saved state, status string) string {
+	for _, item := range saved.Works {
+		if item.InFlight || strings.HasPrefix(item.Failure, "interrupted_request:") {
+			return "unknown"
+		}
+	}
+	for _, attempt := range saved.ArchiveAttempts {
+		if attempt.OutcomeUnknown {
+			return "unknown"
+		}
+	}
+	return status
 }
 
 func validateArchiveAttempts(saved state) error {

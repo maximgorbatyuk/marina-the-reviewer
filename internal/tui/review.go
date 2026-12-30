@@ -23,8 +23,7 @@ type reviewState struct {
 	root          string
 	branches      []review.Branch
 	head, base    review.Branch
-	cfg           config.Config
-	route         config.Route
+	mode          int
 	cancel        context.CancelFunc
 	id            uint64
 	progress      *reviewProgressBuffer
@@ -43,10 +42,20 @@ type reviewBranchesLoaded struct {
 type reviewFinished struct {
 	id     uint64
 	result engine.Result
+	static *engine.StaticStage
 	err    error
 	empty  bool
 }
 type reviewTick struct{ id uint64 }
+
+var reviewModes = [...]struct {
+	value engine.ReviewMode
+	label string
+}{
+	{engine.ModeAll, "Static + AI"},
+	{engine.ModeStatic, "Static only"},
+	{engine.ModeAI, "AI only"},
+}
 
 type reviewProgressBuffer struct {
 	mu        sync.Mutex
@@ -102,15 +111,19 @@ func safeReviewText(value string) string {
 
 func (m *model) openReview() tea.Cmd {
 	m.review.id++
-	id, ctx := m.review.id, m.ctx
+	id, ctx, cwd := m.review.id, m.ctx, m.cwd
 	m.pickerSelected = 0
 	m.review.branches = nil
+	m.review.mode = 0
 	m.screen = reviewHeadScreen
 	m.query.SetValue("")
 	m.query.Focus()
 	m.notice = "Loading Git branches..."
 	return func() tea.Msg {
-		root, branches, err := review.ListReviewBranches(ctx, ".")
+		if cwd == "" {
+			return reviewBranchesLoaded{id: id, err: errors.New("initial working directory is unavailable")}
+		}
+		root, branches, err := review.ListReviewBranches(ctx, cwd)
 		return reviewBranchesLoaded{id, root, branches, err}
 	}
 }
@@ -183,17 +196,6 @@ func (m *model) updateReview(msg tea.Msg, key string) tea.Cmd {
 				break
 			}
 			m.review.base = choice
-			cfg, _, err := config.OpenForEdit(m.path)
-			if err != nil {
-				m.notice = "Cannot load saved configuration: " + safeText(err.Error())
-				break
-			}
-			route, err := config.ResolveRouting(cfg, config.Overrides{})
-			if err != nil {
-				m.notice = "Configure a primary profile in Providers and routing: " + safeText(err.Error())
-				break
-			}
-			m.review.cfg, m.review.route = cfg, route
 			m.notice = ""
 			m.screen = reviewConfirmScreen
 		default:
@@ -206,6 +208,10 @@ func (m *model) updateReview(msg tea.Msg, key string) tea.Cmd {
 		switch key {
 		case "esc":
 			m.screen = reviewBaseScreen
+		case "left", "up":
+			m.review.mode = (m.review.mode + len(reviewModes) - 1) % len(reviewModes)
+		case "right", "down":
+			m.review.mode = (m.review.mode + 1) % len(reviewModes)
 		case "enter":
 			return m.startReview()
 		}
@@ -247,6 +253,7 @@ func (m *model) startReview() tea.Cmd {
 	m.review.id++
 	id := m.review.id
 	r := m.review
+	mode, cwd, providerPath := reviewModes[r.mode].value, m.cwd, m.path
 	m.review.progress = &reviewProgressBuffer{}
 	m.review.done = make(chan struct{})
 	m.review.started = time.Now()
@@ -264,6 +271,13 @@ func (m *model) startReview() tea.Cmd {
 			result.err = err
 			return result
 		}
+		if mode != engine.ModeAI {
+			progress.publish(engine.Progress{Stage: "Running static analysis"})
+			result.static, result.err = engine.ResolveStaticStage(ctx, snapshot, cwd, mode, "", nil)
+			if result.err != nil || !result.static.AIAllowed() {
+				return result
+			}
+		}
 		changed := false
 		for _, f := range snapshot.Files {
 			if f.Operation != "context" {
@@ -275,19 +289,34 @@ func (m *model) startReview() tea.Cmd {
 			result.empty = true
 			return result
 		}
+		if err := ctx.Err(); err != nil {
+			result.err = err
+			return result
+		}
+		cfg, _, err := config.OpenForEdit(providerPath)
+		if err != nil {
+			result.err = fmt.Errorf("cannot load saved configuration: %w", err)
+			return result
+		}
+		route, err := config.ResolveRouting(cfg, config.Overrides{})
+		if err != nil {
+			result.err = fmt.Errorf("configure a primary profile in Providers and routing: %w", err)
+			return result
+		}
 		progress.publish(engine.Progress{Stage: "building plan"})
-		plan, err := engine.BuildContext(ctx, engine.WrapSnapshot(snapshot, nil), r.route, "")
+		plan, err := engine.BuildContext(ctx, engine.WrapSnapshot(snapshot, nil), route, "")
 		if err != nil {
 			result.err = err
 			return result
 		}
+		plan.AttachStaticStage(result.static)
 		dir, err := reviewTempDir(r.root)
 		if err != nil {
 			result.err = err
 			return result
 		}
 		defer func() { _ = os.RemoveAll(dir) }()
-		result.result, result.err = engine.RunObserved(ctx, plan, r.cfg, dir, progress.publish)
+		result.result, result.err = engine.RunObserved(ctx, plan, cfg, dir, progress.publish)
 		return result
 	}
 	results := make(chan tea.Msg, 1)
@@ -345,11 +374,17 @@ func (m *model) receiveReviewFinished(msg reviewFinished) {
 	m.notice = ""
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s → %s\n", safeText(m.review.base.Name), safeText(m.review.head.Name))
+	if msg.static != nil {
+		writeStaticReviewReport(&b, msg.static.Report)
+		if msg.static.AIAllowed() && !msg.empty {
+			b.WriteString("\nAI review\n")
+		}
+	}
 	if msg.empty {
 		b.WriteString("Empty diff.\n")
 	} else if msg.result.Kind != "" {
 		status := msg.result.Status
-		if errors.Is(msg.err, context.Canceled) {
+		if errors.Is(msg.err, context.Canceled) || errors.Is(msg.err, context.DeadlineExceeded) {
 			status = "canceled"
 		}
 		fmt.Fprintf(&b, "Status: %s\nChecked blocks: %d\n", safeText(status), len(msg.result.Result.CheckedBlockIDs))
@@ -378,10 +413,10 @@ func (m *model) receiveReviewFinished(msg reviewFinished) {
 		for _, s := range msg.result.Result.Limitations {
 			fmt.Fprintf(&b, "\nLimitation: %s\n", safeReviewText(s))
 		}
-	} else if errors.Is(msg.err, context.Canceled) {
+	} else if errors.Is(msg.err, context.Canceled) || errors.Is(msg.err, context.DeadlineExceeded) {
 		b.WriteString("Status: canceled\nCoverage is incomplete.\n")
 	}
-	if msg.err != nil && !errors.Is(msg.err, engine.ErrIncompleteReview) && !errors.Is(msg.err, context.Canceled) {
+	if msg.err != nil && !errors.Is(msg.err, engine.ErrIncompleteReview) && !errors.Is(msg.err, context.Canceled) && !errors.Is(msg.err, context.DeadlineExceeded) {
 		fmt.Fprintf(&b, "\n%s\n", safeText(msg.err.Error()))
 	}
 	m.viewer.SetContent(b.String())
@@ -413,16 +448,28 @@ func (m *model) reviewView() (string, []string, int, string) {
 		}
 		return title, body, m.pickerSelected + 2, "Type to filter  ↑/↓ select  Enter apply  Esc back"
 	case reviewConfirmScreen:
-		fallback := "disabled"
-		if m.review.route.Fallback != nil {
-			fallback = m.review.route.Fallback.Name + " / " + m.review.route.Fallback.Profile.Model
+		mode := reviewModes[m.review.mode]
+		confirm, foot := "Enter starts review and sends source to the saved provider.", "Enter sends source  ←/→ mode  Esc back"
+		if mode.value == engine.ModeStatic {
+			confirm, foot = "Enter starts review locally.", "Enter local only  ←/→ mode  Esc back"
 		}
-		return "Start review", []string{"Repository: " + safeText(filepath.Base(m.review.root)), "Head: " + m.review.head.SHA[:min(8, len(m.review.head.SHA))] + "  " + safeText(m.review.head.Name), "Base: " + m.review.base.SHA[:min(8, len(m.review.base.SHA))] + "  " + safeText(m.review.base.Name), "Primary: " + safeText(m.review.route.Primary.Name) + " / " + safeText(m.review.route.Primary.Profile.Model), "Fallback: " + safeText(fallback), "", "Enter starts review and sends source to the provider."}, -1, "Enter start  Esc back"
+		return "Start review", []string{
+			"Repository: " + safeText(filepath.Base(m.review.root)),
+			"Head: " + m.review.head.SHA[:min(8, len(m.review.head.SHA))] + "  " + safeText(m.review.head.Name),
+			"Base: " + m.review.base.SHA[:min(8, len(m.review.base.SHA))] + "  " + safeText(m.review.base.Name),
+			"Mode: " + mode.label,
+			"",
+			confirm,
+		}, -1, foot
 	case reviewRunningScreen:
 		if m.review.showReasoning && m.review.reasoning != "" {
 			return "Model reasoning", strings.Split(m.viewer.View(), "\n"), -1, "t progress  ↑/↓ scroll  Esc cancel  Ctrl+C quit"
 		}
-		return "Review in progress", []string{safeText(m.review.stage), "Elapsed: " + time.Since(m.review.started).Round(time.Second).String()}, -1, "t reasoning  Esc cancel  Ctrl+C quit"
+		foot := "Esc cancel  Ctrl+C quit"
+		if reviewModes[m.review.mode].value != engine.ModeStatic {
+			foot = "t reasoning  " + foot
+		}
+		return "Review in progress", []string{safeText(m.review.stage), "Elapsed: " + time.Since(m.review.started).Round(time.Second).String()}, -1, foot
 	default:
 		return "Review report", strings.Split(m.viewer.View(), "\n"), -1, "↑/↓ PgUp/PgDn Home/End scroll  Esc back"
 	}

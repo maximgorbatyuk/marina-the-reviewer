@@ -1,6 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "else": {
+    "not": {
+      "required": [
+        "static"
+      ]
+    }
+  },
+  "if": {
+    "properties": {
+      "schemaVersion": {
+        "const": 2
+      }
+    }
+  },
   "properties": {
     "compatibility": {
       "additionalProperties": false,
@@ -1701,7 +1715,558 @@
       "type": "string"
     },
     "schemaVersion": {
-      "const": 1
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "static": {
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "report": {
+          "additionalProperties": false,
+          "dependentRequired": {
+            "policy": [
+              "policySha256"
+            ],
+            "policySha256": [
+              "policy"
+            ]
+          },
+          "if": {
+            "properties": {
+              "policyApplied": {
+                "const": true
+              }
+            },
+            "required": [
+              "policyApplied"
+            ]
+          },
+          "properties": {
+            "analyzers": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "baseSha": {
+              "type": "string"
+            },
+            "checkedFiles": {
+              "type": "integer"
+            },
+            "context": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "manifestSha256": {
+                      "type": "string"
+                    },
+                    "missing": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "revision",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": [
+                        "array",
+                        "null"
+                      ]
+                    },
+                    "projectMarkers": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "revision",
+                          "path"
+                        ],
+                        "type": "object"
+                      },
+                      "type": [
+                        "array",
+                        "null"
+                      ]
+                    },
+                    "sources": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "commitSha": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          },
+                          "sha256": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "revision",
+                          "commitSha",
+                          "sha256"
+                        ],
+                        "type": "object"
+                      },
+                      "type": [
+                        "array",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sources",
+                    "missing",
+                    "manifestSha256"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "coverage": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "language": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "rules": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "evidenceLimited": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "ruleId": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "ruleId",
+                        "status"
+                      ],
+                      "type": "object"
+                    },
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "status": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "status"
+                ],
+                "type": "object"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "findings": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "base": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "declaringType": {
+                    "type": "string"
+                  },
+                  "delta": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "head": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "language": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "range": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "endColumn": {
+                        "type": "integer"
+                      },
+                      "endLine": {
+                        "type": "integer"
+                      },
+                      "startColumn": {
+                        "type": "integer"
+                      },
+                      "startLine": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "startLine",
+                      "startColumn",
+                      "endLine",
+                      "endColumn"
+                    ],
+                    "type": "object"
+                  },
+                  "related": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "range": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "endColumn": {
+                              "type": "integer"
+                            },
+                            "endLine": {
+                              "type": "integer"
+                            },
+                            "startColumn": {
+                              "type": "integer"
+                            },
+                            "startLine": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "startLine",
+                            "startColumn",
+                            "endLine",
+                            "endColumn"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "range"
+                      ],
+                      "type": "object"
+                    },
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "ruleId": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "symbol": {
+                    "type": "string"
+                  },
+                  "symbolRange": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "endColumn": {
+                            "type": "integer"
+                          },
+                          "endLine": {
+                            "type": "integer"
+                          },
+                          "startColumn": {
+                            "type": "integer"
+                          },
+                          "startLine": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "startLine",
+                          "startColumn",
+                          "endLine",
+                          "endColumn"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "threshold": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "source",
+                  "ruleId",
+                  "language",
+                  "severity",
+                  "path",
+                  "range",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "headSha": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "manifestSha256": {
+              "type": "string"
+            },
+            "policy": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "allowedMagicNumbers": {
+                      "additionalProperties": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "excludePathPrefixes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": [
+                        "array",
+                        "null"
+                      ]
+                    },
+                    "includeGenerated": {
+                      "type": "boolean"
+                    },
+                    "includeVendor": {
+                      "type": "boolean"
+                    },
+                    "minDuplicateStringLength": {
+                      "additionalProperties": {
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "rules": {
+                      "additionalProperties": {
+                        "additionalProperties": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "severity": {
+                              "type": "string"
+                            },
+                            "threshold": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "severity",
+                            "threshold"
+                          ],
+                          "type": "object"
+                        },
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "rules"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "policyApplied": {
+              "type": "boolean"
+            },
+            "policySha256": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "schemaVersion": {
+              "type": "integer"
+            },
+            "startSha": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "kind",
+            "baseSha",
+            "startSha",
+            "headSha",
+            "manifestSha256",
+            "analyzers",
+            "status",
+            "checkedFiles",
+            "coverage",
+            "findings"
+          ],
+          "then": {
+            "required": [
+              "policy",
+              "policySha256"
+            ]
+          },
+          "type": "object"
+        },
+        "stopBeforeAi": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "report",
+        "decision",
+        "digest"
+      ],
+      "type": "object"
     }
   },
   "required": [
@@ -1716,6 +2281,11 @@
     "prepared",
     "deadlineSeconds"
   ],
+  "then": {
+    "required": [
+      "static"
+    ]
+  },
   "title": "review-plan",
   "type": "object"
 }
