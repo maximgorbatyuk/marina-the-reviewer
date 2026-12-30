@@ -42,10 +42,10 @@ type htmlReview struct {
 }
 
 type htmlStaticReview struct {
-	Status, Reason, AINote string
-	CheckedFiles           int
-	Groups                 []htmlStaticGroup
-	Limitations            []htmlStaticLimitation
+	Status, Reason, AINote     string
+	CheckedFiles, FindingCount int
+	UnplacedGroups             []htmlStaticGroup
+	Limitations                []htmlStaticLimitation
 }
 
 type htmlStaticGroup struct {
@@ -54,9 +54,9 @@ type htmlStaticGroup struct {
 }
 
 type htmlStaticFinding struct {
-	Rule, Severity, Message, Measurement string
-	Line, Column                         int
-	Related                              []staticanalysis.RelatedLocation
+	Rule, Severity, Symbol, Message, Measurement string
+	Line, Column                                 int
+	Related                                      []staticanalysis.RelatedLocation
 }
 
 type htmlStaticLimitation struct{ Path, Reason string }
@@ -66,6 +66,7 @@ type htmlReviewFile struct {
 	Added, Removed, CommentCount                            int
 	Hunks                                                   []htmlReviewHunk
 	Comments                                                []htmlReviewComment
+	StaticGroups                                            []htmlStaticGroup
 }
 
 type htmlReviewHunk struct {
@@ -77,6 +78,7 @@ type htmlReviewLine struct {
 	OldLine, NewLine  int
 	Style, Sign, Text string
 	Comments          []htmlReviewComment
+	StaticFindings    []htmlStaticFinding
 }
 
 type htmlReviewComment struct {
@@ -178,23 +180,6 @@ func newReviewHTML(snapshot review.Snapshot, result engine.Result, details engin
 		Details:     newHTMLReviewDetails(snapshot, result, details),
 		HasAI:       stage == nil || result.Kind != "",
 	}
-	if stage != nil {
-		page.Static = htmlStaticReport(stage.Report)
-		if stage.Mode == engine.ModeAll && !page.HasAI {
-			if stage.Decision == engine.AIStopped {
-				page.Static.AINote, page.Status = "AI review stopped by the static threshold.", "stopped"
-				if stage.Report.Status == staticanalysis.Partial {
-					page.Status = "partial"
-				}
-			} else {
-				page.Static.AINote, page.Status = "AI review did not produce a result.", "failed"
-			}
-		} else if stage.Report.Status == staticanalysis.Partial && (page.Status == "" || page.Status == "complete") {
-			page.Status = "partial"
-		} else if page.Status == "" {
-			page.Status = string(stage.Report.Status)
-		}
-	}
 	oldPaths, newPaths := map[string]int{}, map[string]int{}
 	for _, source := range snapshot.Files {
 		if source.Operation == "context" {
@@ -211,6 +196,23 @@ func newReviewHTML(snapshot review.Snapshot, result engine.Result, details engin
 		page.Added += file.Added
 		page.Removed += file.Removed
 		page.Files = append(page.Files, file)
+	}
+	if stage != nil {
+		page.Static = htmlStaticReport(stage.Report, page.Files, newPaths)
+		if stage.Mode == engine.ModeAll && !page.HasAI {
+			if stage.Decision == engine.AIStopped {
+				page.Static.AINote, page.Status = "AI review stopped by the static threshold.", "stopped"
+				if stage.Report.Status == staticanalysis.Partial {
+					page.Status = "partial"
+				}
+			} else {
+				page.Static.AINote, page.Status = "AI review did not produce a result.", "failed"
+			}
+		} else if stage.Report.Status == staticanalysis.Partial && (page.Status == "" || page.Status == "complete") {
+			page.Status = "partial"
+		} else if page.Status == "" {
+			page.Status = string(stage.Report.Status)
+		}
 	}
 	place := func(comment htmlReviewComment) {
 		index, ok := newPaths[comment.File]
@@ -246,14 +248,39 @@ func newReviewHTML(snapshot review.Snapshot, result engine.Result, details engin
 	return page
 }
 
-func htmlStaticReport(report staticanalysis.Result) *htmlStaticReview {
-	data := &htmlStaticReview{Status: string(report.Status), Reason: report.Reason, CheckedFiles: report.CheckedFiles}
+func htmlStaticReport(report staticanalysis.Result, files []htmlReviewFile, newPaths map[string]int) *htmlStaticReview {
+	data := &htmlStaticReview{
+		Status: string(report.Status), Reason: report.Reason, CheckedFiles: report.CheckedFiles, FindingCount: len(report.Findings),
+	}
 	type groupKey struct {
 		path, owner, symbol string
 		line, column        int
 	}
 	groups := map[groupKey]int{}
 	for _, finding := range report.Findings {
+		symbol := finding.Symbol
+		if symbol == "" {
+			symbol = finding.DeclaringType
+		} else if finding.DeclaringType != "" {
+			symbol = finding.DeclaringType + "." + symbol
+		}
+		card := htmlStaticFinding{
+			Rule: string(finding.RuleID), Severity: string(finding.Severity), Line: finding.Range.StartLine, Column: finding.Range.StartColumn,
+			Message: finding.Message, Measurement: htmlStaticMeasurement(finding), Related: finding.Related,
+		}
+		target, groupPath := &data.UnplacedGroups, finding.Path
+		if fileIndex, ok := newPaths[finding.Path]; ok {
+			file := &files[fileIndex]
+			file.CommentCount++
+			if file.SkipReason == "" && card.Line > 0 && finding.RuleID != staticanalysis.MaxFileLines {
+				if line := file.findDiffLine(nil, &card.Line); line != nil {
+					card.Symbol = symbol
+					line.StaticFindings = append(line.StaticFindings, card)
+					continue
+				}
+			}
+			target, groupPath = &file.StaticGroups, ""
+		}
 		key := groupKey{path: finding.Path, owner: finding.DeclaringType, symbol: finding.Symbol}
 		if key.symbol != "" {
 			position := finding.Range
@@ -264,19 +291,12 @@ func htmlStaticReport(report staticanalysis.Result) *htmlStaticReview {
 		}
 		index, ok := groups[key]
 		if !ok {
-			index = len(data.Groups)
+			index = len(*target)
 			groups[key] = index
-			symbol := finding.Symbol
-			if finding.DeclaringType != "" {
-				symbol = finding.DeclaringType + "." + symbol
-			}
-			data.Groups = append(data.Groups, htmlStaticGroup{Path: finding.Path, Symbol: symbol})
+			*target = append(*target, htmlStaticGroup{Path: groupPath, Symbol: symbol})
 		}
-		group := &data.Groups[index]
-		group.Findings = append(group.Findings, htmlStaticFinding{
-			Rule: string(finding.RuleID), Severity: string(finding.Severity), Line: finding.Range.StartLine, Column: finding.Range.StartColumn,
-			Message: finding.Message, Measurement: htmlStaticMeasurement(finding), Related: finding.Related,
-		})
+		group := &(*target)[index]
+		group.Findings = append(group.Findings, card)
 	}
 	for _, file := range report.Coverage {
 		if file.Reason != "" {
@@ -351,15 +371,22 @@ func makeHTMLReviewFile(source review.FileSnapshot, index int) htmlReviewFile {
 
 func (f *htmlReviewFile) addComment(comment htmlReviewComment) {
 	f.CommentCount++
+	if line := f.findDiffLine(comment.OldLine, comment.NewLine); line != nil {
+		line.Comments = append(line.Comments, comment)
+	} else {
+		f.Comments = append(f.Comments, comment)
+	}
+}
+
+func (f *htmlReviewFile) findDiffLine(oldLine, newLine *int) *htmlReviewLine {
 	for _, hunk := range f.Hunks {
 		for i := range hunk.Lines {
 			line := &hunk.Lines[i]
-			if comment.NewLine != nil && *comment.NewLine == line.NewLine ||
-				comment.NewLine == nil && comment.OldLine != nil && *comment.OldLine == line.OldLine {
-				line.Comments = append(line.Comments, comment)
-				return
+			if newLine != nil && *newLine == line.NewLine ||
+				newLine == nil && oldLine != nil && *oldLine == line.OldLine {
+				return line
 			}
 		}
 	}
-	f.Comments = append(f.Comments, comment)
+	return nil
 }

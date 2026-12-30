@@ -78,6 +78,8 @@
     .comment:target { outline: 2px solid var(--link); outline-offset: 2px; }
     .inline .comment { width: min(100%, 76ch, 65vw); }
     .comment.strength { color: var(--ink); border-left-color: #318458; }
+    .comment.static-comment { border-left-color: #376898; }
+    .static-badge { color: #254869; background: #e8eff8; }
     .comment-context { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; color: var(--muted); margin-bottom: 3px; font-size: .78rem; }
     .comment h3 { font-size: .93rem; overflow-wrap: anywhere; }
     .comment p { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -156,16 +158,8 @@
       {{if .Static}}
       <section class="review-notes" aria-labelledby="static-checks">
         <h2 id="static-checks">Static analysis</h2>
-        <p>{{.Static.CheckedFiles}} checked {{if eq .Static.CheckedFiles 1}}file{{else}}files{{end}} · {{.Static.Status}}{{if .Static.Reason}} · {{.Static.Reason}}{{end}}</p>
+        <p>{{.Static.CheckedFiles}} checked {{if eq .Static.CheckedFiles 1}}file{{else}}files{{end}} · {{.Static.FindingCount}} {{if eq .Static.FindingCount 1}}finding{{else}}findings{{end}} · {{.Static.Status}}{{if .Static.Reason}} · {{.Static.Reason}}{{end}}</p>
         {{if .Static.AINote}}<p>{{.Static.AINote}}</p>{{end}}
-        {{range .Static.Groups}}
-        <h3><code>{{.Path}}</code>{{if .Symbol}} · <code>{{.Symbol}}</code>{{end}}</h3>
-        <ul>
-          {{range .Findings}}
-          <li><strong>{{.Severity}}</strong> <code>{{.Rule}}</code> · line {{.Line}}:{{.Column}} · {{.Message}}{{if .Measurement}} · {{.Measurement}}{{end}}{{range .Related}}<br>Related <code>{{.Path}}:{{.Range.StartLine}}:{{.Range.StartColumn}}</code>{{end}}</li>
-          {{end}}
-        </ul>
-        {{else}}<p class="empty">No static findings.</p>{{end}}
         {{if .Static.Limitations}}
         <details{{if eq .Static.Status "partial"}} open{{end}}>
           <summary>Static coverage ({{len .Static.Limitations}})</summary>
@@ -207,6 +201,7 @@
             <span class="stats">{{if .Operation}}<span>{{.Operation}}</span>{{end}}{{if .Hunks}}<span class="plus">+{{.Added}}</span><span class="minus">−{{.Removed}}</span>{{end}}</span>
           </h2>
         </summary>
+        {{if .StaticGroups}}{{template "static-groups" .StaticGroups}}{{end}}
         {{if .Comments}}<div class="comments">{{range .Comments}}{{template "comment" .}}{{end}}</div>{{end}}
         {{if .SkipReason}}<p class="empty">{{.SkipReason}}</p>
         {{else if .Hunks}}
@@ -216,7 +211,7 @@
             <div class="hunk-heading">{{.Header}}</div>
             {{range .Lines}}
             <div class="diff-line {{.Style}}"><span class="number" aria-label="{{if .OldLine}}Base line {{.OldLine}}{{end}}">{{if .OldLine}}{{.OldLine}}{{end}}</span><span class="number" aria-label="{{if .NewLine}}Head line {{.NewLine}}{{end}}">{{if .NewLine}}{{.NewLine}}{{end}}</span><span class="sign">{{.Sign}}</span><code>{{.Text}}</code></div>
-            {{if .Comments}}<div class="comments inline">{{range .Comments}}{{template "comment" .}}{{end}}</div>{{end}}
+            {{if or .StaticFindings .Comments}}<div class="comments inline">{{range .StaticFindings}}{{template "static-finding" .}}{{end}}{{range .Comments}}{{template "comment" .}}{{end}}</div>{{end}}
             {{end}}
           </div>
           {{end}}
@@ -225,6 +220,12 @@
         {{else}}<p class="empty">No textual diff.</p>{{end}}
       </details>
       {{end}}
+      {{with .Static}}{{with .UnplacedGroups}}
+      <section class="review-notes">
+        <h2>Other static findings</h2>
+        {{template "static-groups" .}}
+      </section>
+      {{end}}{{end}}
       {{if .HasAI}}{{template "review-details" .Details}}{{end}}
     </main>
   </div>
@@ -243,6 +244,29 @@
   </footer>
 </body>
 </html>
+{{define "static-groups"}}
+<div class="comments">
+  {{range .}}
+  {{if or .Path .Symbol}}
+  <h3>{{if .Path}}<code>{{.Path}}</code>{{if .Symbol}} · {{end}}{{end}}{{if .Symbol}}<code>{{.Symbol}}</code>{{end}}</h3>
+  {{end}}
+  {{range .Findings}}{{template "static-finding" .}}{{end}}
+  {{end}}
+</div>
+{{end}}
+{{define "static-finding"}}
+<article class="comment static-comment">
+  <div class="comment-context">
+    <span class="badge static-badge">Static · {{.Severity}}</span>
+    {{if .Line}}<span>line {{.Line}}:{{.Column}}</span>{{end}}
+    {{if .Symbol}}<code>{{.Symbol}}</code>{{end}}
+  </div>
+  <h3><code>{{.Rule}}</code></h3>
+  <p>{{.Message}}</p>
+  {{if .Measurement}}<p>{{.Measurement}}</p>{{end}}
+  {{range .Related}}<p>Related <code>{{.Path}}:{{.Range.StartLine}}:{{.Range.StartColumn}}</code></p>{{end}}
+</article>
+{{end}}
 {{define "comment"}}
 <article id="{{.ID}}" class="comment {{.Style}}" tabindex="-1">
   <div class="comment-context">
