@@ -107,6 +107,14 @@ func (unit goMetricFile) collectFile(ctx context.Context, bindings *goBindings, 
 	if len(unit.tokens) <= maxDuplicateTokensPerFile {
 		result.duplicateTokens = unit.tokens
 		result.duplicateBoundaries = goDuplicateBoundaries(ctx, unit.file, unit.physical, unit.tokens)
+		result.duplicateBlockExcluded = []branchSpan{{unit.physical.Offset(unit.file.Package), unit.physical.Offset(unit.file.Name.End())}}
+		for _, declaration := range unit.file.Decls {
+			if nonExecutable, ok := declaration.(*ast.GenDecl); ok &&
+				(nonExecutable.Tok == token.IMPORT || nonExecutable.Tok == token.TYPE || nonExecutable.Tok == token.CONST) {
+				result.duplicateBlockExcluded = append(result.duplicateBlockExcluded,
+					branchSpan{unit.physical.Offset(nonExecutable.Pos()), unit.physical.Offset(nonExecutable.End())})
+			}
+		}
 	} else {
 		result.duplicateTokenLimited = true
 	}
@@ -139,6 +147,7 @@ func (unit goMetricFile) collectFile(ctx context.Context, bindings *goBindings, 
 func (unit goMetricFile) collectFunctions(ctx context.Context, sites []goMetricSite, lines []int,
 	result *sourceMetrics) error {
 	packageTypes := goFileTypes(unit.file)
+	chains := make([]branchSpan, 0, len(sites))
 	for _, site := range sites {
 		var visibleTypes map[string]bool
 		if site.packageScope {
@@ -158,12 +167,22 @@ func (unit goMetricFile) collectFunctions(ctx context.Context, sites []goMetricS
 			MaxBooleanOperators: flow.booleanOperators,
 		}
 		flow.structure.addValues(site.values)
+		chains = append(chains, flow.structure.chainSpan)
 		site.duplicateBody = branchSpan{unit.physical.Offset(site.body.Pos()), unit.physical.Offset(site.body.End())}
 		site.duplicateShape = site.fingerprint
 		site.goBooleanParams = goBooleanParameters(site.typ, site.node, unit.proof)
 		result.functions = append(result.functions, site.functionMetrics)
 	}
-	return ctx.Err()
+	var points []metricPositionPoint
+	for i, span := range chains {
+		if span.valid() {
+			position := &result.functions[i].callChainRange
+			points = append(points,
+				metricPositionPoint{unit.physical.Offset(token.Pos(span.start)), &position.StartLine, &position.StartColumn},
+				metricPositionPoint{unit.physical.Offset(token.Pos(span.end)), &position.EndLine, &position.EndColumn})
+		}
+	}
+	return assignMetricPositions(ctx, unit.source.Content, points)
 }
 
 type goMetricScope struct {

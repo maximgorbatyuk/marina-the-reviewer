@@ -49,7 +49,9 @@ func parseJavaMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 		}
 	}
 	var styles styleEvidence
-	sites, literals, literalReason, ok := javaMetricSites(ctx, root, input, &styles)
+	var literalCatalog javaLiteralCatalog
+	var initializers []branchSpan
+	sites, literals, literalReason, ok := javaMetricSites(ctx, root, input, &styles, &literalCatalog, &initializers)
 	if !ok {
 		return sourceMetrics{reason: "structural_budget_limit"}, ctx.Err()
 	}
@@ -64,7 +66,17 @@ func parseJavaMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 		return sourceMetrics{}, err
 	}
 	result.types, result.typeAliases = javaTypeParts(ctx, root, input, packageName)
+	result.javaInitializers = initializers
 	result.duplicateLiterals, result.duplicateLiteralReason = literals, literalReason
+	for key, span := range literalCatalog.methods {
+		if span.valid() {
+			literalCatalog.methods[key] = branchSpan{input.originalOffset(span.start), input.originalOffset(span.end)}
+		}
+	}
+	result.javaLiteralCatalog = literalCatalog
+	if len(literalCatalog.testOwners) != 0 {
+		result.javaScenarios = javaScenarioEvidence(ctx, input, root)
+	}
 	result.style = styles
 	return result, finishTypeParts(ctx, source.Content, result.types)
 }
@@ -96,21 +108,35 @@ type javaMetricScope struct {
 	style            javaStyleScope
 }
 
-func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalInput, styles *styleEvidence) ([]treeMetricSite, []duplicateLiteral, string, bool) {
+func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalInput, styles *styleEvidence, catalog *javaLiteralCatalog, initializers *[]branchSpan) ([]treeMetricSite, []duplicateLiteral, string, bool) {
 	var sites []treeMetricSite
 	var literals []duplicateLiteral
+	var localCalls []javaLiteralLocalCall
 	literalReason := ""
+	mvc := javaMvcImports(ctx, root, input.data)
+	mvcBudget := maxTreeNodes
 	var walk func(transit.Node, string, javaMetricScope, int) bool
 	walk = func(node transit.Node, parent string, scope javaMetricScope, depth int) bool {
 		if ctx.Err() != nil || depth > maxTreeDepth {
 			return false
 		}
 		kind := node.Kind()
+		catalog.record(javaLiteralSyntax{ctx, input.data}, node, kind, scope.owner)
 		scope.style = scope.style.enter(ctx, styles, input, node)
 		if site, ok := javaBranchRegion(ctx, input, node, parent, scope); ok {
 			sites = append(sites, site)
 		}
 		switch kind {
+		case "method_invocation":
+			syntax := javaLiteralSyntax{ctx, input.data}
+			if invocation, ok := syntax.callNode(node); ok &&
+				(invocation.receiver == (transit.Node{}) || invocation.receiver.Kind() == "this") && invocation.args.NamedChildCount() != 0 {
+				localCalls = append(localCalls, javaLiteralLocalCall{owner: scope.owner, call: invocation})
+			}
+		case "block":
+			if parent == "class_body" || parent == "enum_body_declarations" || parent == "static_initializer" {
+				*initializers = append(*initializers, input.originalSpan(branchSpan{node.StartByte(), node.EndByte()}))
+			}
 		case "string_literal":
 			if !scope.templateLiteral && literalReason != "duplicate_literal_limit" {
 				start, end := node.StartByte(), node.EndByte()
@@ -124,6 +150,7 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 				default:
 					literals = append(literals, duplicateLiteral{
 						span: branchSpan{start: input.originalOffset(start), end: input.originalOffset(end)}, value: value,
+						java: collectJavaLiteralEvidence(ctx, input, node, scope.owner),
 					})
 				}
 			}
@@ -131,6 +158,7 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 			if name, ok := node.ChildByFieldName("name"); ok {
 				scope.owner = javaQualifiedName(scope.owner, name.Text(input.data))
 			}
+			catalog.recordFeignType(javaLiteralSyntax{ctx, input.data}, node, scope.owner)
 			scope.recordParameters, scope.isRecord = node.ChildByFieldName("parameters")
 		case "method_declaration", "constructor_declaration", "compact_constructor_declaration", "lambda_expression":
 			body, hasBody := node.ChildByFieldName("body")
@@ -150,6 +178,8 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 					booleanCount, booleanUnknown = javaBooleanParameters(parameters, input.data)
 				}
 				flow := measureJavaFlow(ctx, body, parameters, input.data)
+				mvcChains := mvc.prove(ctx, &mvcBudget, input, body, parameters, flow.mvcCandidates)
+				sharedCalls := javaSharedCallPrefix(ctx, input, node, body, parameters)
 				flow.branches.relocate(input.originalOffset)
 				values := map[RuleID]int{
 					MaxParameters: count, MaxBooleanParameters: booleanCount, MaxCyclomaticComplexity: flow.complexity, MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleans,
@@ -159,10 +189,13 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 					functionMetrics: functionMetrics{
 						owner: scope.owner, name: name, signature: signature, parent: scope.enclosing, closure: kind == "lambda_expression",
 						values: values, booleanUnknown: booleanUnknown,
+						javaMvcChains:   mvcChains,
+						javaSharedCalls: sharedCalls,
 					},
 					start: input.originalOffset(node.StartByte()), end: input.originalOffset(node.EndByte()),
 					bodyStart: input.originalOffset(body.StartByte()), bodyEnd: input.originalOffset(body.EndByte()),
-					branches: flow.branches,
+					branches:  flow.branches,
+					callChain: input.originalSpan(flow.structure.chainSpan),
 				})
 				scope.enclosing = review.Hash(scope.enclosing + "\x00" + scope.owner + "\x00" + name + "\x00" + signature)
 			}
@@ -186,6 +219,9 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 		return true
 	}
 	ok := walk(root, "", javaMetricScope{}, 0)
+	if ok {
+		catalog.recordReaderInputs(javaLiteralSyntax{ctx, input.data}, literals, localCalls)
+	}
 	return sites, literals, literalReason, ok
 }
 
@@ -268,6 +304,7 @@ type javaFlow struct {
 	complexity, nesting, booleans int
 	structure                     functionStructure
 	branches                      branchEvidence
+	mvcCandidates                 []transit.Node
 }
 
 type javaFlowScope struct {
@@ -276,6 +313,7 @@ type javaFlowScope struct {
 	switchResult                                  *int
 	switchStatement, switchValue, arrowResult     bool
 	ternaryCondition, ternary, ternaryAlternative branchSpan
+	ternaryNode                                   transit.Node
 	tryBody                                       branchSpan
 }
 
@@ -410,7 +448,12 @@ func measureJavaFlow(ctx context.Context, body, parameters transit.Node, source 
 		}
 		if javaCall(kind) {
 			chain++
-			flow.structure.callChain = max(flow.structure.callChain, chain)
+			flow.structure.recordChain(chain, javaBranchSpan(node))
+			if chain >= 4 && kind == "method_invocation" {
+				if parent, ok := node.Parent(); ok && parent.Kind() == "expression_statement" {
+					flow.mvcCandidates = append(flow.mvcCandidates, node)
+				}
+			}
 		}
 		return chain
 	}

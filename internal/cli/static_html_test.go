@@ -97,9 +97,11 @@ func TestStaticReviewOutputsSurviveAIRequestFailure(t *testing.T) {
 			}
 			_, file, found := strings.Cut(string(page), `<details class="file" id="file-1"`)
 			file, _, _ = strings.Cut(file, "</details>")
-			_, comments, onLine := strings.Cut(file, "<code>// This is a changed comment that exceeds the configured line length.</code></div>")
-			if !found || !onLine || !strings.Contains(comments, "MAX_LINE_LENGTH") {
-				t.Fatal("HTML report did not attach the static warning to the changed line")
+			diagnostics, diff, hasDiff := strings.Cut(file, "<div class=\"diff\"")
+			if !found || !hasDiff || !strings.Contains(diagnostics, "MAX_LINE_LENGTH") ||
+				!strings.Contains(diagnostics, "Static diagnostic") || !strings.Contains(diagnostics, "low_actionability") ||
+				strings.Contains(diff, "MAX_LINE_LENGTH") || strings.Contains(file, "Line exceeds the maximum length") {
+				t.Fatal("HTML report did not keep the static warning in the local diagnostic section")
 			}
 		})
 	}

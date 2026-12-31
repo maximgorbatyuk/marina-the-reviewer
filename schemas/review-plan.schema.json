@@ -1968,6 +1968,48 @@
                   "path": {
                     "type": "string"
                   },
+                  "publication": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "else": {
+                          "not": {
+                            "required": [
+                              "suppressionReason"
+                            ]
+                          }
+                        },
+                        "if": {
+                          "properties": {
+                            "inlineEligible": {
+                              "const": false
+                            }
+                          }
+                        },
+                        "properties": {
+                          "inlineEligible": {
+                            "type": "boolean"
+                          },
+                          "suppressionReason": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "inlineEligible"
+                        ],
+                        "then": {
+                          "required": [
+                            "suppressionReason"
+                          ]
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "range": {
                     "additionalProperties": false,
                     "properties": {
@@ -2043,6 +2085,50 @@
                   },
                   "source": {
                     "type": "string"
+                  },
+                  "stringDuplicateAnchor": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "range": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "endColumn": {
+                                "type": "integer"
+                              },
+                              "endLine": {
+                                "type": "integer"
+                              },
+                              "startColumn": {
+                                "type": "integer"
+                              },
+                              "startLine": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "startLine",
+                              "startColumn",
+                              "endLine",
+                              "endColumn"
+                            ],
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "range"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "symbol": {
                     "type": "string"

@@ -24,6 +24,7 @@ type branchGroup struct {
 	anchor, detail, at, related branchSpan
 	slot                        string
 	arms                        []branchArm
+	actions                     [3]branchSpan
 }
 
 type branchEvidence struct {
@@ -72,14 +73,14 @@ func (e *branchEvidence) emptyCatch(header, body, tryBody branchSpan) {
 	e.add(branchGroup{rule: EmptyCatch, anchor: header, detail: tryBody, at: body})
 }
 
-func (e *branchEvidence) nestedTernary(outerCondition, innerCondition, outer, inner, outerAlternative branchSpan) {
+func (e *branchEvidence) nestedTernary(outerCondition, innerCondition, outer, inner, outerAlternative branchSpan, actions [3]branchSpan) {
 	slot := "consequence"
 	if inner.start >= outerCondition.start && inner.end <= outerCondition.end {
 		slot = "condition"
 	} else if outerAlternative.valid() && inner.start >= outerAlternative.start {
 		slot = "alternative"
 	}
-	e.add(branchGroup{rule: NestedTernaryOperator, anchor: outerCondition, detail: innerCondition, at: inner, related: outer, slot: slot})
+	e.add(branchGroup{rule: NestedTernaryOperator, anchor: outerCondition, detail: innerCondition, at: inner, related: outer, slot: slot, actions: actions})
 }
 
 func (e *branchEvidence) relocate(offset func(int) int) {
@@ -94,6 +95,9 @@ func (e *branchEvidence) relocate(offset func(int) int) {
 		move(&group.detail)
 		move(&group.at)
 		move(&group.related)
+		for j := range group.actions {
+			move(&group.actions[j])
+		}
 		for j := range group.arms {
 			move(&group.arms[j].condition)
 			move(&group.arms[j].body)

@@ -60,6 +60,7 @@ func parseRustMetrics(ctx context.Context, source *review.SourceSnapshot, _ stri
 		return result, err
 	}
 	result.duplicateLiterals, result.duplicateLiteralReason = rustDuplicateLiterals(ctx, root, source.Content)
+	result.duplicateBlockExcluded = sites.duplicateBlockExcluded
 	result.style = rustStyleEvidence(ctx, source.Content, root)
 	if err := finishTypeParts(ctx, source.Content, sites.types); err != nil {
 		return sourceMetrics{}, err
@@ -81,12 +82,13 @@ type rustMetricScope struct {
 }
 
 type rustMetricSites struct {
-	functions     []treeMetricSite
-	docAttributes []metricToken
-	branchBudget  int
-	types         []typePart
-	typeAliases   map[string]string
-	semanticTypes map[branchSpan]*rustTypeScope
+	functions              []treeMetricSite
+	docAttributes          []metricToken
+	duplicateBlockExcluded []branchSpan
+	branchBudget           int
+	types                  []typePart
+	typeAliases            map[string]string
+	semanticTypes          map[branchSpan]*rustTypeScope
 }
 
 func rustComment(kind string) bool {
@@ -119,6 +121,8 @@ func collectRustSites(ctx context.Context, source string, node, parent transit.N
 		return
 	}
 	switch kind {
+	case "use_declaration", "extern_crate_declaration":
+		sites.duplicateBlockExcluded = append(sites.duplicateBlockExcluded, branchSpan{node.StartByte(), node.EndByte()})
 	case "source_file", "block":
 		scope.values = rustBlockValueScope(ctx, source, node, scope.values)
 		module := ""
@@ -283,7 +287,8 @@ func rustFunctionSite(ctx context.Context, source string, node, parent transit.N
 			values: values, ruleReasons: ruleReasons, booleanUnknown: booleanUnknown, booleanReferences: booleanReferences,
 		},
 		start: node.StartByte(), end: node.EndByte(), bodyStart: body.StartByte(), bodyEnd: body.EndByte(),
-		branches: collectRustBranches(ctx, source, node, body, branchBudget, scope.conditional),
+		branches:  collectRustBranches(ctx, source, node, body, branchBudget, scope.conditional),
+		callChain: branchSpan{flow.structure.chainSpan.start, flow.structure.chainSpan.end},
 	}, true
 }
 
@@ -546,7 +551,7 @@ func measureRustFlow(ctx context.Context, source string, body transit.Node, valu
 		}
 		if kind == "call_expression" {
 			chain++
-			flow.structure.callChain = max(flow.structure.callChain, chain)
+			flow.structure.recordChain(chain, branchSpan{node.StartByte(), node.EndByte()})
 		}
 		if target != nil {
 			chain = max(chain, target.chain)

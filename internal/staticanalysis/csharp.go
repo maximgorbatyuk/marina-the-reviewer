@@ -39,6 +39,7 @@ type csharpMetrics struct {
 	typeParts              []typePart
 	reason                 string
 	duplicateLiterals      []duplicateLiteral
+	duplicateBlockExcluded []branchSpan
 	duplicateLiteralReason string
 	styles                 styleEvidence
 	testPath               bool
@@ -116,12 +117,13 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 	if len(m.topLevel) != 0 {
 		start := int(m.topLevel[0].StartByte())
 		end := int(m.topLevel[len(m.topLevel)-1].EndByte())
-		values := m.flowMetrics(0, m.topLevel...)
+		values, callChain := m.flowMetrics(0, m.topLevel...)
 		values[MaxBooleanParameters] = 0
 		m.sites = append(m.sites, treeMetricSite{
 			functionMetrics: functionMetrics{name: "top-level statements", values: values, duplicateSynthetic: true},
 			start:           start, end: end, bodyStart: start, bodyEnd: end,
-			branches: m.branchMetrics(gositter.Node{}, append(m.topLevel, m.topLevelCallables...)),
+			branches:  m.branchMetrics(gositter.Node{}, append(m.topLevel, m.topLevelCallables...)),
+			callChain: callChain,
 		})
 	}
 	if m.reason != "" {
@@ -139,6 +141,7 @@ func parseCSharpMetrics(ctx context.Context, source *review.SourceSnapshot, suff
 	result.types = m.typeParts
 	result.typeAliases = imports
 	result.duplicateLiterals, result.duplicateLiteralReason = m.duplicateLiterals, m.duplicateLiteralReason
+	result.duplicateBlockExcluded = m.duplicateBlockExcluded
 	result.style = m.styles
 	if m.reason != "" {
 		return sourceMetrics{reason: m.reason}, ctx.Err()
@@ -180,6 +183,8 @@ func (m *csharpMetrics) collect(node gositter.Node, scope csharpScope, depth int
 	switch kind {
 	case "string_literal", "verbatim_string_literal", "raw_string_literal":
 		m.collectDuplicateLiteral(node)
+	case "using_directive", "extern_alias_directive", "file_scoped_namespace_declaration":
+		m.duplicateBlockExcluded = append(m.duplicateBlockExcluded, branchSpan{int(node.StartByte()), int(node.EndByte())})
 	}
 	if node.ChildCount() == 0 {
 		if node.StartByte() < node.EndByte() {
@@ -305,7 +310,7 @@ func (m *csharpMetrics) functionSite(node gositter.Node, scope csharpScope) (tre
 		start = int(initializer.StartByte())
 		bodies = append(bodies, initializer)
 	}
-	values := m.flowMetrics(count, bodies...)
+	values, callChain := m.flowMetrics(count, bodies...)
 	values[MaxBooleanParameters] = booleans
 	return treeMetricSite{
 		functionMetrics: functionMetrics{
@@ -314,7 +319,8 @@ func (m *csharpMetrics) functionSite(node gositter.Node, scope csharpScope) (tre
 			values:  values, booleanUnknown: unknown, booleanReferences: references,
 		},
 		start: int(node.StartByte()), end: int(node.EndByte()), bodyStart: start, bodyEnd: int(body.EndByte()),
-		branches: m.branchMetrics(parameters, bodies),
+		branches:  m.branchMetrics(parameters, bodies),
+		callChain: callChain,
 	}, true
 }
 
@@ -464,7 +470,7 @@ type csharpFlowContext struct {
 	elseIf                                       bool
 }
 
-func (m *csharpMetrics) flowMetrics(parameters int, bodies ...gositter.Node) map[RuleID]int {
+func (m *csharpMetrics) flowMetrics(parameters int, bodies ...gositter.Node) (map[RuleID]int, branchSpan) {
 	flow := csharpFlow{complexity: 1}
 	for _, body := range bodies {
 		m.measureFlow(body, &flow, csharpFlowContext{group: -1})
@@ -474,7 +480,7 @@ func (m *csharpMetrics) flowMetrics(parameters int, bodies ...gositter.Node) map
 		MaxNestingDepth: flow.nesting, MaxBooleanOperators: flow.booleanOperators,
 	}
 	flow.structure.addValues(values)
-	return values
+	return values, flow.structure.chainSpan
 }
 
 func (m *csharpMetrics) measureFlow(node gositter.Node, flow *csharpFlow, scope csharpFlowContext) int {
@@ -580,7 +586,7 @@ func (m *csharpMetrics) measureFlow(node gositter.Node, flow *csharpFlow, scope 
 	switch kind {
 	case "invocation_expression", "object_creation_expression", "implicit_object_creation_expression", "constructor_initializer":
 		chain++
-		flow.structure.callChain = max(flow.structure.callChain, chain)
+		flow.structure.recordChain(chain, csharpBranchSpan(node))
 	}
 	return chain
 }

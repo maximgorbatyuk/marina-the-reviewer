@@ -43,7 +43,11 @@ func measureGoFlow(ctx context.Context, site goMetricSite, packageTypes map[stri
 	ast.Inspect(site.body, func(node ast.Node) bool {
 		if node == nil {
 			current := stack[len(stack)-1]
-			flow.structure.callChain = max(flow.structure.callChain, goCallChain(current.node, chains, packageTypes, current.locals))
+			if chain := goCallChain(current.node, chains, packageTypes, current.locals); chain > 0 {
+				if call, ok := current.node.(*ast.CallExpr); ok && !goConversionTarget(call.Fun, packageTypes, current.locals) {
+					flow.structure.recordChain(chain, branchSpan{int(call.Pos()), int(call.End())})
+				}
+			}
 			stack = stack[:len(stack)-1]
 			return true
 		}

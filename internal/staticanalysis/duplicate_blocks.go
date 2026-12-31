@@ -83,10 +83,25 @@ func (file *duplicateFile) duplicateRegions() []duplicateBlockRegion {
 		start, end := file.tokenSpan(function.duplicateBody)
 		bodies = append(bodies, duplicateBlockRegion{start, end})
 	}
+	for _, initializer := range file.source.metrics.javaInitializers {
+		start, end := file.tokenSpan(initializer)
+		bodies = append(bodies, duplicateBlockRegion{start, end})
+	}
 	slices.SortFunc(bodies, func(a, b duplicateBlockRegion) int {
 		return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(b.end, a.end))
 	})
+	if file.source.language == Java {
+		return file.executableDuplicateRegions(bodies)
+	}
 	cuts := []int{0, len(file.tokens)}
+	excluded := make([]duplicateBlockRegion, 0, len(file.source.metrics.duplicateBlockExcluded))
+	for _, span := range file.source.metrics.duplicateBlockExcluded {
+		start, end := file.tokenSpan(span)
+		if start < end {
+			excluded = append(excluded, duplicateBlockRegion{start, end})
+			cuts = append(cuts, start, end)
+		}
+	}
 	outerEnd := 0
 	for _, body := range bodies {
 		start, end := body.start, body.end
@@ -105,9 +120,38 @@ func (file *duplicateFile) duplicateRegions() []duplicateBlockRegion {
 	}
 	slices.Sort(cuts)
 	cuts = slices.Compact(cuts)
+	slices.SortFunc(excluded, func(a, b duplicateBlockRegion) int { return cmp.Compare(a.start, b.start) })
 	regions := make([]duplicateBlockRegion, 0, len(cuts)-1)
 	for i := 1; i < len(cuts); i++ {
-		regions = append(regions, duplicateBlockRegion{cuts[i-1], cuts[i]})
+		start, end := cuts[i-1], cuts[i]
+		for len(excluded) != 0 && excluded[0].end <= start {
+			excluded = excluded[1:]
+		}
+		if len(excluded) == 0 || excluded[0].start >= end {
+			regions = append(regions, duplicateBlockRegion{start, end})
+		}
+	}
+	return regions
+}
+
+func (file *duplicateFile) executableDuplicateRegions(bodies []duplicateBlockRegion) []duplicateBlockRegion {
+	regions := bodies[:0]
+	outerEnd := 0
+	for _, body := range bodies {
+		start, end := body.start, body.end
+		if start < outerEnd || start >= end {
+			continue
+		}
+		outerEnd = end
+		if file.tokens[start].value == "{" {
+			start++
+		}
+		if end > start && file.tokens[end-1].value == "}" {
+			end--
+		}
+		if start < end {
+			regions = append(regions, duplicateBlockRegion{start, end})
+		}
 	}
 	return regions
 }

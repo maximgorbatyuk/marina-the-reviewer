@@ -166,7 +166,7 @@ func webSemanticWrite(kind, field string, inherited bool) bool {
 }
 
 func webUnwrapValue(node transit.Node) transit.Node {
-	for node.Kind() == "parenthesized_expression" {
+	for syntaxNodeKind(node) == "parenthesized_expression" {
 		child, ok := webFirstTypeChild(node)
 		if !ok {
 			break

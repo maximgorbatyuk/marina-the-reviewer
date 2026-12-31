@@ -25,7 +25,7 @@ func TestProjectionsKeepCoordinatesAndMissingValues(t *testing.T) {
 	if local.Location.Base != nil || len(local.Location.Related) != 2 ||
 		value(local.Location.Head.Range.StartColumn) != 101 || value(local.Location.Head.Range.EndColumn) != 112 ||
 		local.Confidence != nil || local.Severity != nil || local.Measurement.Base == nil ||
-		value(local.Measurement.Base) != 0 || local.Measurement.Threshold.Value == nil {
+		value(local.Measurement.Base) != 0 || local.Measurement.Threshold.Value == nil || local.Review != nil {
 		t.Fatalf("lost known values or fabricated metadata: %+v", local)
 	}
 	for _, tc := range []struct {
@@ -65,10 +65,65 @@ func TestProjectionsKeepCoordinatesAndMissingValues(t *testing.T) {
 	}
 }
 
+func TestStaticLiteralProjectionUsesVerifiedRelatedLocations(t *testing.T) {
+	span := staticanalysis.Range{StartLine: 3, StartColumn: 2, EndLine: 3, EndColumn: 8}
+	finding := staticFinding(staticanalysis.Finding{
+		RuleID: staticanalysis.DuplicateStringLiterals, Path: "fixture.java", Range: span, Head: pointer(3),
+		Related:               []staticanalysis.RelatedLocation{{Path: "connected.java", Range: span}},
+		StringDuplicateAnchor: &staticanalysis.RelatedLocation{Path: "measurement.java", Range: span},
+		Publication:           &staticanalysis.Publication{InlineEligible: true},
+	})
+	if finding.Location == nil || len(finding.Location.Related) != 1 ||
+		value(finding.Location.Related[0].Path) != "connected.java" {
+		t.Fatalf("measurement companion was projected as related evidence: %+v", finding.Location)
+	}
+}
+
+func TestSavedStaticFindingSchemaAcceptsLegacyAndRecordedDecisions(t *testing.T) {
+	schema, err := jsonschema.NewCompiler().Compile("../../schemas/bundle-static-report.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := staticanalysis.Result{
+		SchemaVersion: 1, Kind: "StaticReviewResult", Status: staticanalysis.Complete,
+		Findings: []staticanalysis.Finding{{
+			Source: "static", Path: "fixture.go", RuleID: staticanalysis.MaxLineLength,
+			Language: staticanalysis.Go, Severity: staticanalysis.Warning, Message: "Line exceeds the maximum length",
+		}},
+	}
+	for _, tc := range []struct {
+		name        string
+		publication *staticanalysis.Publication
+		valid       bool
+	}{
+		{name: "legacy", valid: true},
+		{name: "eligible", publication: &staticanalysis.Publication{InlineEligible: true}, valid: true},
+		{name: "suppressed", publication: &staticanalysis.Publication{SuppressionReason: "low_actionability"}, valid: true},
+		{name: "suppressed without reason", publication: &staticanalysis.Publication{}},
+		{name: "eligible with reason", publication: &staticanalysis.Publication{InlineEligible: true, SuppressionReason: "low_actionability"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report.Findings[0].Publication = tc.publication
+			wire, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			object, err := jsonschema.UnmarshalJSON(bytes.NewReader(wire))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(object); (err == nil) != tc.valid {
+				t.Fatalf("schema validity: want %t, got %v", tc.valid, err)
+			}
+		})
+	}
+}
+
 func TestFindingSchemaSharedByAllSources(t *testing.T) {
 	result := New("complete", "review_completed", &engine.StaticStage{Mode: engine.ModeAll,
 		Report: staticanalysis.Result{Status: staticanalysis.Complete, Findings: []staticanalysis.Finding{
-			{Message: "Retained without a location", Base: pointer(0), Related: []staticanalysis.RelatedLocation{{Path: "related.go"}}},
+			{Message: "Retained without a location", Base: pointer(0), Related: []staticanalysis.RelatedLocation{{Path: "related.go"}},
+				Publication: &staticanalysis.Publication{SuppressionReason: "unverified_evidence"}},
 		}}},
 		&engine.Result{Compatibility: engine.Contract(), Status: "complete", Result: review.BatchResult{
 			Findings: []review.Finding{{Severity: 3, NewLine: pointer(2), Evidence: `[{"blockId":"b","revision":"head","startLine":2,"endLine":2,"quote":"return value"}]`}},
@@ -147,6 +202,28 @@ func TestFindingSchemaSharedByAllSources(t *testing.T) {
 		}
 	}
 	root := decode()
+	staticReviewData := func(root map[string]any) map[string]any {
+		t.Helper()
+		projected := onlyFinding(t, root, "staticFindings")
+		data, ok := projected["review"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected an object for static review, got %+v", projected["review"])
+		}
+		return data
+	}
+	reviewData := staticReviewData(root)
+	if reviewData["inlineEligible"] != false || reviewData["inlineSuppressionReason"] != "unverified_evidence" ||
+		reviewData["purpose"] != nil || reviewData["runId"] != nil || reviewData["passId"] != nil || reviewData["chunkId"] != nil {
+		t.Fatalf("static review did not preserve false, the reason and absent IDs: %+v", reviewData)
+	}
+	for key := range reviewData {
+		root := decode()
+		data := staticReviewData(root)
+		delete(data, key)
+		if schema.Validate(root) == nil {
+			t.Errorf("schema accepted missing static review field %s", key)
+		}
+	}
 	details, ok := onlyFinding(t, root, "securityFindings")["security"].(map[string]any)
 	if !ok {
 		t.Fatal("expected a populated security object")

@@ -20,7 +20,10 @@ type csharpBranchBindings struct {
 	unknownEscapes bool
 }
 
-type csharpTernary struct{ condition, operator, alternative branchSpan }
+type csharpTernary struct {
+	condition, operator, alternative branchSpan
+	node                             gositter.Node
+}
 
 type csharpBranchPath struct {
 	ternary csharpTernary
@@ -250,9 +253,9 @@ func (m *csharpMetrics) collectBranches(node gositter.Node, bindings *csharpBran
 		for _, child := range node.Children(nil) {
 			if child.Kind() == "?" && condition.valid() {
 				if outer := path.ternary; outer.operator.valid() {
-					evidence.nestedTernary(outer.condition, condition, outer.operator, span, outer.alternative)
+					evidence.nestedTernary(outer.condition, condition, outer.operator, span, outer.alternative, csharpTernaryActions(outer.node, node))
 				}
-				path.ternary = csharpTernary{condition: condition, operator: csharpBranchSpan(child), alternative: csharpBranchSpan(node.ChildByFieldName("alternative"))}
+				path.ternary = csharpTernary{condition: condition, operator: csharpBranchSpan(child), alternative: csharpBranchSpan(node.ChildByFieldName("alternative")), node: node}
 				break
 			}
 		}

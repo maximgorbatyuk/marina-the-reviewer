@@ -18,6 +18,13 @@ type javaEscapeEnd struct {
 	translated, original int
 }
 
+func (input javaLexicalInput) originalSpan(span branchSpan) branchSpan {
+	if !span.valid() {
+		return branchSpan{}
+	}
+	return branchSpan{input.originalOffset(span.start), input.originalOffset(span.end)}
+}
+
 func (input javaLexicalInput) originalOffset(offset int) int {
 	i := sort.Search(len(input.escapes), func(i int) bool { return input.escapes[i].translated > offset })
 	if i == 0 {

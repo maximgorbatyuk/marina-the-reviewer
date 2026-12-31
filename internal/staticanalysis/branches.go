@@ -13,8 +13,10 @@ type branchCandidate struct {
 	rule        RuleID
 	key, local  string
 	selection   string
+	choice      string
 	at, related branchSpan
 	group       int
+	arm         int
 	unproven    bool
 }
 
@@ -22,8 +24,10 @@ type branchIssue struct {
 	rule              RuleID
 	key, local        string
 	selection         string
+	choice            string
 	position, related Range
 	group             int
+	arm               int
 	unproven          bool
 }
 
@@ -127,11 +131,17 @@ func (result *structuralFileResult) compareBranches(ctx context.Context, match f
 		position := match.function.position
 		finding := Finding{RuleID: issue.rule, Severity: policy.Rule(language, issue.rule).Severity, DeclaringType: match.function.owner,
 			Symbol: match.function.name, Range: issue.position, Message: branchMessages[issue.rule]}
+		if issue.arm != 0 {
+			finding.publicationCause = "redundant_arm:" + match.file + ":" + strconv.Itoa(issue.arm)
+		}
 		if finding.Symbol != "" || finding.DeclaringType != "" {
 			finding.SymbolRange = &position
 		}
 		if issue.related != (Range{}) {
 			finding.Related = []RelatedLocation{{Path: match.file, Range: issue.related}}
+		}
+		if issue.rule == NestedTernaryOperator {
+			classifyTernaryPublication(&finding, issue, match.before)
 		}
 		result.findings = append(result.findings, finding)
 	}
@@ -295,7 +305,10 @@ func (b *branchBuilder) findings(evidence branchEvidence) ([]branchCandidate, ma
 			}
 			anchor, inner := b.keyIgnoring(group.anchor, skip), b.key(group.detail)
 			if anchor != "" && inner != "" && group.at.valid() && group.related.valid() {
-				findings = append(findings, branchCandidate{rule: NestedTernaryOperator, key: anchor + ":" + group.slot + ":" + inner, at: group.at, related: group.related})
+				findings = append(findings, branchCandidate{
+					rule: NestedTernaryOperator, key: anchor + ":" + group.slot + ":" + inner, at: group.at,
+					related: group.related, choice: b.ternaryChoice(group.actions),
+				})
 			}
 		}
 	}
@@ -324,7 +337,7 @@ func (b *branchBuilder) ifFindings(arms []branchArm, findings []branchCandidate,
 			switch {
 			case proven && arm.stable:
 				findings = append(findings, branchCandidate{
-					rule: DuplicateConditions, key: key, local: binding, at: arm.condition, related: previous,
+					rule: DuplicateConditions, key: key, local: binding, at: arm.condition, related: previous, arm: arm.body.start + 1,
 				})
 			case seen[binding]:
 				limits[DuplicateConditions] = "condition_stability_unproven"
@@ -421,12 +434,19 @@ func (b *branchBuilder) bodyMatches(arms []branchArm, anchor string, rule RuleID
 				previous.recorded = true
 				seen[body] = previous
 			}
-			findings = append(findings, branchCandidate{rule: rule, key: key, local: local, selection: anchor, at: arm.body, group: previous.group})
+			findings = append(findings, branchCandidate{rule: rule, key: key, local: local, selection: anchor, at: arm.body, group: previous.group, arm: redundantArm(rule, arm)})
 		} else {
-			seen[body] = earlierArm{branchCandidate: branchCandidate{rule: rule, key: key, local: local, selection: anchor, at: arm.body, group: arm.body.start + 1}}
+			seen[body] = earlierArm{branchCandidate: branchCandidate{rule: rule, key: key, local: local, selection: anchor, at: arm.body, group: arm.body.start + 1, arm: redundantArm(rule, arm)}}
 		}
 	}
 	return findings
+}
+
+func redundantArm(rule RuleID, arm branchArm) int {
+	if rule == IdenticalBranches && arm.body.valid() {
+		return arm.body.start + 1
+	}
+	return 0
 }
 
 func (b *branchBuilder) assign(evidence branchEvidence, function *functionMetrics, points *[]metricPositionPoint) {
@@ -461,7 +481,8 @@ func (b *branchBuilder) assign(evidence branchEvidence, function *functionMetric
 	for i, candidate := range candidates {
 		issue := &function.branchIssues[i]
 		issue.rule, issue.key, issue.local, issue.selection = candidate.rule, candidate.key, candidate.local, candidate.selection
-		issue.group, issue.unproven = candidate.group, candidate.unproven
+		issue.choice = candidate.choice
+		issue.group, issue.arm, issue.unproven = candidate.group, candidate.arm, candidate.unproven
 		*points = append(*points, metricPositionPoint{candidate.at.start, &issue.position.StartLine, &issue.position.StartColumn},
 			metricPositionPoint{candidate.at.end, &issue.position.EndLine, &issue.position.EndColumn})
 		if candidate.related.valid() {
