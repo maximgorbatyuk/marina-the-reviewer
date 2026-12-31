@@ -20,6 +20,7 @@ const (
 type duplicateLiteral struct {
 	span  branchSpan
 	value string
+	java  javaLiteralEvidence
 }
 
 type duplicateToken struct {
@@ -45,6 +46,7 @@ type duplicateOccurrence struct {
 	file        *duplicateFile
 	start, end  int
 	position    Range
+	literal     *duplicateLiteral
 	function    *functionMetrics
 	methodGroup *duplicateGroup
 	binding     string
@@ -179,7 +181,8 @@ func duplicateStrings(ctx context.Context, before, after []*duplicateFile, minLe
 	for side, files := range [2][]*duplicateFile{before, after} {
 		for _, file := range files {
 			content := file.source.metrics.duplicateContent
-			for _, literal := range file.source.metrics.duplicateLiterals {
+			for i := range file.source.metrics.duplicateLiterals {
+				literal := &file.source.metrics.duplicateLiterals[i]
 				if ctx.Err() != nil {
 					return groups
 				}
@@ -194,7 +197,7 @@ func duplicateStrings(ctx context.Context, before, after []*duplicateFile, minLe
 					index[literal.value] = group
 					groups = append(groups, group)
 				}
-				occurrence := duplicateOccurrence{file: file, start: start, end: end, position: file.position(literal.span)}
+				occurrence := duplicateOccurrence{file: file, start: start, end: end, position: file.position(literal.span), literal: literal}
 				if start < end {
 					if occurrence.callable() == nil {
 						occurrence.binding = file.literalStatementBinding(start)
@@ -276,8 +279,13 @@ type duplicateMatch struct {
 }
 
 func duplicateSurvivors(ctx context.Context, id RuleID, group *duplicateGroup, lineage *duplicateLineage) []bool {
-	used := make([]bool, len(group.before))
-	survived := make([]bool, len(group.after))
+	survived, _ := duplicateMatchedOccurrences(ctx, id, group, lineage)
+	return survived
+}
+
+func duplicateMatchedOccurrences(ctx context.Context, id RuleID, group *duplicateGroup, lineage *duplicateLineage) (survived, used []bool) {
+	used = make([]bool, len(group.before))
+	survived = make([]bool, len(group.after))
 	for pass := range 3 {
 		base, head := map[duplicateIdentity]duplicateMatch{}, map[duplicateIdentity]duplicateMatch{}
 		for i, occurrence := range group.before {
@@ -297,7 +305,7 @@ func duplicateSurvivors(ctx context.Context, id RuleID, group *duplicateGroup, l
 			}
 		}
 	}
-	return survived
+	return survived, used
 }
 
 func indexDuplicateIdentity(index map[duplicateIdentity]duplicateMatch, key duplicateIdentity, i int) {
@@ -345,6 +353,7 @@ func reportDuplicateGroups(ctx context.Context, id RuleID, rule RuleSettings, gr
 			}
 			finding := duplicateFinding(id, rule, group, occurrence, lineage.opaqueBase)
 			finding.Related = []RelatedLocation{{Path: companion.file.source.path, Range: companion.position}}
+			classifyDuplicatePublication(ctx, &finding, group, occurrence)
 			result.findings = append(result.findings, finding)
 			results[path] = result
 		}

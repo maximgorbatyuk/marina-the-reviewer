@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/maximgorbatyuk/marina-the-reviewer/internal/engine"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/reviewoutput"
 )
 
@@ -142,6 +144,11 @@ func TestStaticAutomaticReview(t *testing.T) {
 	if testValue(stopped.AIReason) != "stopped_before_ai" || stopped.AI != nil || len(stopped.StaticFindings) == 0 {
 		t.Fatalf("unexpected stopped result: %+v", stopped)
 	}
+	for _, finding := range stopped.StaticFindings {
+		if finding.Review == nil || finding.Review.InlineEligible == nil || *finding.Review.InlineEligible {
+			t.Fatalf("line metric stopped AI without recording its suppressed publication: %+v", finding)
+		}
+	}
 	if _, err := os.Stat(stopDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stopped review created AI state: %v", err)
 	}
@@ -169,8 +176,13 @@ func TestStaticPlanResume(t *testing.T) {
 	repo := staticTestRepository(t, map[string]string{"example.go": "package example\n// " + strings.Repeat("x", 55) + "\nfunc f() {}\n"})
 	config, calls := staticLocalProvider(t)
 	writeStaticTestConfig(t, cwd, "max_line_length = 35\n")
+	code, out, stderr := invokeStaticWorkflow(t, "review", "--mode", "static", "--repo", repo, "--base", "HEAD^")
+	if code != 0 {
+		t.Fatalf("static review exit %d, stderr %q", code, stderr)
+	}
+	direct := decodeStaticTestResult(t, out)
 	snapshotPath, planPath, runDir := filepath.Join(cwd, "snapshot.json"), filepath.Join(cwd, "plan.json"), filepath.Join(cwd, "run")
-	code, _, stderr := invokeStaticWorkflow(t, "prepare", "--repo", repo, "--base", "HEAD^", "--output", snapshotPath)
+	code, _, stderr = invokeStaticWorkflow(t, "prepare", "--repo", repo, "--base", "HEAD^", "--output", snapshotPath)
 	if code != 0 {
 		t.Fatalf("prepare exit %d, stderr %q", code, stderr)
 	}
@@ -182,15 +194,10 @@ func TestStaticPlanResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var saved struct {
-		Kind   string
-		Static struct {
-			Mode   string
-			Digest string
-			Report staticTestResult
-		}
-	}
-	if err := json.Unmarshal(planData, &saved); err != nil || saved.Kind != "ReviewPlan" || saved.Static.Mode != "all" || saved.Static.Digest == "" || len(saved.Static.Report.Findings) == 0 {
+	var saved engine.Plan
+	if err := json.Unmarshal(planData, &saved); err != nil || saved.Kind != "ReviewPlan" || saved.Static == nil ||
+		saved.Static.Mode != "all" || saved.Static.Digest == "" || len(saved.Static.Report.Findings) != 1 ||
+		saved.Static.Report.Findings[0].Publication == nil || saved.Static.Report.Findings[0].Publication.InlineEligible {
 		t.Fatalf("plan did not retain the executed static stage: %v, %+v", err, saved)
 	}
 	changed := t.TempDir()
@@ -203,7 +210,7 @@ func TestStaticPlanResume(t *testing.T) {
 			t.Fatalf("saved run: exit %d, requests %d, stderr %q", code, calls.Load(), stderr)
 		}
 		res := readStaticCombinedTest(t, out)
-		if len(res.StaticFindings) != len(saved.Static.Report.Findings) || res.AI == nil {
+		if !reflect.DeepEqual(res.StaticFindings, direct.StaticFindings) || res.AI == nil {
 			t.Fatalf("saved review lost its results: %+v", res.Static)
 		}
 	}

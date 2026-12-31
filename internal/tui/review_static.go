@@ -18,7 +18,7 @@ func writeStaticReviewReport(out *strings.Builder, report staticanalysis.Result)
 	var path, owner, symbol string
 	var declarationLine, declarationColumn int
 	for _, finding := range report.Findings {
-		if finding.HasStringDuplicateGroup() {
+		if finding.Publication == nil && finding.HasStringDuplicateGroup() {
 			continue
 		}
 		if finding.Path != path {
@@ -41,7 +41,14 @@ func writeStaticReviewReport(out *strings.Builder, report staticanalysis.Result)
 				fmt.Fprintf(out, "  %s\n", safeText(name))
 			}
 		}
-		fmt.Fprintf(out, "  %d:%d  %s  %s\n  %s\n", finding.Range.StartLine, finding.Range.StartColumn, safeText(string(finding.Severity)), safeText(string(finding.RuleID)), safeReviewText(finding.Message))
+		fmt.Fprintf(out, "  %d:%d  %s  %s\n", finding.Range.StartLine, finding.Range.StartColumn, safeText(string(finding.Severity)), safeText(string(finding.RuleID)))
+		if finding.Publication == nil {
+			fmt.Fprintf(out, "  %s\n", safeReviewText(finding.Message))
+		} else if finding.Publication.InlineEligible {
+			fmt.Fprintf(out, "  Recommendation: %s\n", safeReviewText(finding.Message))
+		} else {
+			fmt.Fprintf(out, "  Diagnostic: %s\n", safeText(finding.Publication.SuppressionReason))
+		}
 		for _, related := range finding.Related {
 			fmt.Fprintf(out, "  Related %s:%d:%d\n", safeText(related.Path), related.Range.StartLine, related.Range.StartColumn)
 		}
@@ -60,7 +67,7 @@ func writeStaticReviewReport(out *strings.Builder, report staticanalysis.Result)
 			out.WriteByte('\n')
 		}
 	}
-	for _, group := range report.StringDuplicateGroups() {
+	for _, group := range report.LegacyStringDuplicateGroups() {
 		fmt.Fprintf(out, "\n  %s  DUPLICATE_STRING_LITERALS  %s  %d occurrences\n",
 			safeText(string(group.Severity)), safeText(string(group.Language)), group.Occurrences)
 		for _, location := range group.Locations {

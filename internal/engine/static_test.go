@@ -2,8 +2,10 @@ package engine
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,62 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/staticanalysis"
 )
+
+func TestStaticPublicationPreservesLegacyDigest(t *testing.T) {
+	const legacy = `{"mode":"static","report":{"schemaVersion":1,"kind":"StaticReviewResult","baseSha":"","startSha":"","headSha":"","manifestSha256":"","analyzers":[],"status":"complete","checkedFiles":1,"coverage":[],"findings":[{"source":"static","ruleId":"MAX_LINE_LENGTH","language":"go","severity":"warning","path":"sample.go","range":{"startLine":2,"startColumn":40,"endLine":2,"endColumn":80},"message":"Line exceeds the maximum length","base":0,"head":79}]},"decision":"static_only","digest":""}`
+	previousDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(legacy+"\n")))
+	var restored StaticStage
+	if err := json.Unmarshal([]byte(legacy), &restored); err != nil {
+		t.Fatal(err)
+	}
+	if digest, err := restored.digestContext(t.Context()); err != nil || digest != previousDigest ||
+		len(restored.Report.Findings) != 1 || restored.Report.Findings[0].Publication != nil {
+		t.Fatalf("old wire digest changed: %q, want %q (%v)", digest, previousDigest, err)
+	}
+}
+
+func TestStaticPublicationIsBoundToSavedStage(t *testing.T) {
+	ctx := t.Context()
+	snapshot, cwd := staticStageFixture(t)
+	stage, err := ResolveStaticStage(ctx, snapshot, cwd, ModeAll, staticanalysis.Warning, nil)
+	if err != nil || stage == nil || len(stage.Report.Findings) == 0 || stage.Decision != AIStopped {
+		t.Fatalf("expected the local diagnostic to stop AI: %+v (%v)", stage, err)
+	}
+	wire, err := json.Marshal(stage)
+	if err != nil || !bytes.Contains(wire, []byte(`"publication":{"inlineEligible":false,"suppressionReason":"low_actionability"}`)) {
+		t.Fatalf("stage is missing the publication decision: %s (%v)", wire, err)
+	}
+	var restored StaticStage
+	if err := json.Unmarshal(wire, &restored); err != nil {
+		t.Fatal(err)
+	}
+	validate := func(stage StaticStage) error {
+		return stage.ValidateContext(ctx, snapshot.BaseSha, snapshot.StartSha, snapshot.HeadSha, snapshot.ManifestSha256)
+	}
+	if err := validate(restored); err != nil {
+		t.Fatalf("restored decision failed validation: %v", err)
+	}
+	restored.Report.Findings[0].Publication = &staticanalysis.Publication{InlineEligible: true}
+	if err := validate(restored); err == nil || !strings.Contains(err.Error(), "digest") {
+		t.Fatalf("digest accepted a changed publication decision: %v", err)
+	}
+	restored.Report.Findings[0].Publication = &staticanalysis.Publication{}
+	restored.Digest, err = restored.digestContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(restored); err == nil || !strings.Contains(err.Error(), "publication decision") {
+		t.Fatalf("validation accepted suppression without a reason: %v", err)
+	}
+	restored.Report.Findings[0].Publication = nil
+	restored.Digest, err = restored.digestContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(restored); err != nil {
+		t.Fatalf("older stage without publication decisions failed validation: %v", err)
+	}
+}
 
 func TestStaticTypeContextRecord(t *testing.T) {
 	repository := t.TempDir()

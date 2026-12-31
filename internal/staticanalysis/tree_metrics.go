@@ -7,7 +7,16 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/xo/transit"
 )
+
+func syntaxNodeKind(node transit.Node) string {
+	if node == (transit.Node{}) {
+		return ""
+	}
+	return node.Kind()
+}
 
 type treeMetricSite struct {
 	functionMetrics
@@ -15,6 +24,7 @@ type treeMetricSite struct {
 	branches                       branchEvidence
 	semantic                       semanticEvidence
 	duplicateShape                 string
+	callChain                      branchSpan
 	branchRegion                   bool
 }
 
@@ -90,6 +100,7 @@ func finishTreeMetrics(ctx context.Context, source, scope string, sites []treeMe
 			addSemanticSite(len(source), &site.semantic, &site.functionMetrics, &points)
 			site.duplicateBody = branchSpan{site.bodyStart, site.bodyEnd}
 			site.functionMetrics.duplicateShape = site.duplicateShape
+			setCallChainPositions(site, &points)
 		}
 	}
 	if err := assignMetricPositions(ctx, source, points); err != nil {

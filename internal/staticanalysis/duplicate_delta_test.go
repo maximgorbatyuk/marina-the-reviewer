@@ -204,4 +204,12 @@ func TestDuplicateStringGroupsAfterMove(t *testing.T) {
 	if result.Findings[0].Range.StartLine != 4 || result.Findings[1].Range.StartLine != 5 {
 		t.Errorf("unexpected finding positions: %+v", result.Findings)
 	}
+	if legacy := result.LegacyStringDuplicateGroups(); len(legacy) != 0 {
+		t.Fatalf("a new report should display measurements as diagnostics: %+v", legacy)
+	}
+	for _, finding := range result.Findings {
+		if finding.Publication == nil || finding.Publication.InlineEligible {
+			t.Fatalf("expected a suppressed measurement: %+v", finding)
+		}
+	}
 }

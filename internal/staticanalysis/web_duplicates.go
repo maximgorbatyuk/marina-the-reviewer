@@ -11,15 +11,16 @@ import (
 )
 
 type webDuplicateCollector struct {
-	source         []byte
-	shapeBudget    int
-	commonJS       bool
-	requireWritten bool
-	loaderUnproved bool
-	candidates     []webDuplicateCandidate
-	boundaryEnds   map[int]bool
-	excluded       map[int]bool
-	requireSources map[int]bool
+	source           []byte
+	shapeBudget      int
+	commonJS         bool
+	requireWritten   bool
+	loaderUnproved   bool
+	candidates       []webDuplicateCandidate
+	boundaryEnds     map[int]bool
+	excluded         map[int]bool
+	requireSources   map[int]bool
+	jestProxyGlobals bool
 }
 
 type webDuplicateCandidate struct {

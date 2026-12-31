@@ -134,7 +134,8 @@ func matchFunctions(ctx context.Context, base, head []analyzedSource) ([]functio
 					}
 				}
 				match.beforePath = priorPaths[match.before]
-				if ref.file.predecessor == match.beforePath && len(ref.function.branchIssues) != 0 && len(match.before.branchIssues) != 0 {
+				compareBranches := len(ref.function.branchIssues) != 0 && len(match.before.branchIssues) != 0
+				if ref.file.predecessor == match.beforePath && (compareBranches || len(ref.function.javaMvcChains) != 0) {
 					positions, exists := branchMaps[ref.file.path]
 					if !exists {
 						positions = symbolLineMap(ctx, ref.file.hunks, false)

@@ -10,13 +10,37 @@ type StringDuplicateGroup struct {
 	Locations   []RelatedLocation
 }
 
-// HasStringDuplicateGroup identifies a finding with enough information for grouping.
+// HasStringDuplicateGroup identifies a finding with enough information for measurement grouping.
 func (finding Finding) HasStringDuplicateGroup() bool {
-	return finding.RuleID == DuplicateStringLiterals && finding.Head != nil && len(finding.Related) != 0
+	return finding.RuleID == DuplicateStringLiterals && finding.Head != nil &&
+		(finding.StringDuplicateAnchor != nil || len(finding.Related) != 0)
+}
+
+func (finding Finding) stringDuplicateGroupAnchor() RelatedLocation {
+	if finding.StringDuplicateAnchor != nil {
+		return *finding.StringDuplicateAnchor
+	}
+	return finding.Related[0]
+}
+
+func (finding *Finding) retainStringDuplicateAnchor(anchor RelatedLocation) {
+	finding.StringDuplicateAnchor = nil
+	if len(finding.Related) == 0 || finding.Related[0] != anchor {
+		finding.StringDuplicateAnchor = &anchor
+	}
 }
 
 // StringDuplicateGroups uses the common companion location to group repeated values.
 func (r Result) StringDuplicateGroups() []StringDuplicateGroup {
+	return r.stringDuplicateGroups(false)
+}
+
+// LegacyStringDuplicateGroups returns the measurements from reports without publication decisions.
+func (r Result) LegacyStringDuplicateGroups() []StringDuplicateGroup {
+	return r.stringDuplicateGroups(true)
+}
+
+func (r Result) stringDuplicateGroups(legacy bool) []StringDuplicateGroup {
 	type groupKey struct {
 		language Language
 		anchor   RelatedLocation
@@ -24,10 +48,10 @@ func (r Result) StringDuplicateGroups() []StringDuplicateGroup {
 	index := map[groupKey]int{}
 	var groups []StringDuplicateGroup
 	for _, finding := range r.Findings {
-		if !finding.HasStringDuplicateGroup() {
+		if !finding.HasStringDuplicateGroup() || legacy && finding.Publication != nil {
 			continue
 		}
-		key := groupKey{finding.Language, finding.Related[0]}
+		key := groupKey{finding.Language, finding.stringDuplicateGroupAnchor()}
 		i, found := index[key]
 		if !found {
 			i = len(groups)
