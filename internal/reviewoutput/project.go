@@ -40,7 +40,7 @@ func staticMetadata(r staticanalysis.Result) *StaticMetadata {
 		PolicySha256: optionalText(r.PolicySha256), Analyzers: array(r.Analyzers), CheckedFiles: r.CheckedFiles,
 		Coverage: project(r.Coverage, func(f staticanalysis.FileCoverage) FileCoverage {
 			rules := project(f.Rules, func(rule staticanalysis.RuleCoverage) RuleCoverage {
-				return RuleCoverage{rule.RuleID, rule.Status, optionalText(rule.Reason), rule.EvidenceLimited}
+				return RuleCoverage{rule.RuleID, rule.Status, optionalText(rule.Reason), rule.EvidenceLimited, rule.Limitations}
 			})
 			return FileCoverage{f.Path, optionalText(f.Language), f.Status, optionalText(f.Reason), rules}
 		}),

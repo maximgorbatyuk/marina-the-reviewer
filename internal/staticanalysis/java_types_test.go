@@ -2,6 +2,7 @@ package staticanalysis
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
@@ -70,7 +71,7 @@ class Service {
 `)
 	head := commitFixture(t, repo, "head")
 	result := runPinnedTypeAdapter(t, repo, base, head, Java, map[RuleID]int{
-		MaxFieldsPerType: 0, MaxDependenciesPerType: 0, MaxReferencedTypes: 0, MaxBooleanParameters: 0,
+		MaxFieldsPerType: 0, MaxDependenciesPerType: 0, MaxReferencedTypes: 1, MaxBooleanParameters: 0,
 	})
 	if result.Status != Partial || len(result.Findings) != 1 || result.Findings[0].RuleID != MaxFieldsPerType {
 		t.Fatalf("independent Java field check lost: %+v", result)
@@ -81,6 +82,110 @@ class Service {
 				t.Errorf("missing unresolved import coverage: %+v", rule)
 			}
 		}
+	}
+}
+
+func TestPinnedJavaStandardTypesAndShadowing(t *testing.T) {
+	repo := t.TempDir()
+	fixtureGit(t, repo, "init", "-q")
+	path := filepath.Join(repo, "Service.java")
+	const before = `package example;
+import java.io.IOException;
+class Service<T> {
+    static class String {}
+    String local;
+    T generic;
+}
+`
+	writeFixtureSource(t, path, before)
+	base := commitFixture(t, repo, "base")
+	writeFixtureSource(t, path, before[:len(before)-2]+`
+    java.lang.String standard;
+    IOException first;
+    java.io.IOException second;
+    void process() throws Exception {}
+}
+`)
+	head := commitFixture(t, repo, "head")
+	result := runPinnedTypeAdapter(t, repo, base, head, Java, map[RuleID]int{
+		MaxDependenciesPerType: 1, MaxReferencedTypes: 1,
+	})
+	assertPinnedTypeAdapter(t, result, map[RuleID][2]int{
+		MaxDependenciesPerType: {1, 3}, MaxReferencedTypes: {1, 4},
+	}, "Service.java")
+}
+
+func TestPinnedJavaReferenceLowerBound(t *testing.T) {
+	repo := t.TempDir()
+	fixtureGit(t, repo, "init", "-q")
+	file := filepath.Join(repo, "Sample.java")
+	const before = "class Sample { String first; }\n"
+	const after = "import external.Unknown;\nclass Sample { String first; Exception second; Unknown third; }\n"
+	writeFixtureSource(t, file, before)
+	base := commitFixture(t, repo, "base")
+	writeFixtureSource(t, file, after)
+	head := commitFixture(t, repo, "head")
+	rule := map[RuleID]int{MaxReferencedTypes: 1}
+	result := runPinnedTypeAdapter(t, repo, base, head, Java, rule)
+	if result.Status != Partial || len(result.Findings) != 1 {
+		t.Fatalf("the confirmed increase was lost: %s %+v", result.Status, result.Findings)
+	}
+	finding := result.Findings[0]
+	if finding.Base == nil || *finding.Base != 1 || finding.Head != nil || finding.Delta != nil {
+		t.Fatalf("inexact measurement exposed as exact: %+v", finding)
+	}
+	for _, coverage := range result.Coverage[0].Rules {
+		if coverage.RuleID == MaxReferencedTypes && (coverage.Status != "violation" || coverage.EvidenceLimited ||
+			len(coverage.Limitations) != 1 || coverage.Limitations[0].Dependency != "external.Unknown") {
+			t.Fatalf("missing hard limitation on a confirmed violation: %+v", coverage)
+		}
+	}
+	writeFixtureSource(t, file, "import external.Other;\nclass Sample { String first; Other previous; }\n")
+	unknownBase := commitFixture(t, repo, "incomplete base")
+	writeFixtureSource(t, file, after)
+	head = commitFixture(t, repo, "second head")
+	result = runPinnedTypeAdapter(t, repo, unknownBase, head, Java, rule)
+	if result.Status != Partial || len(result.Findings) != 0 {
+		t.Fatalf("uncertain base produced an unproven increase: %s %+v", result.Status, result.Findings)
+	}
+}
+
+func TestPinnedJavaLambdaBooleanTarget(t *testing.T) {
+	repo := t.TempDir()
+	fixtureGit(t, repo, "init", "-q")
+	writeFixtureSource(t, filepath.Join(repo, "Flags.java"), `interface Flags {
+    void accept(boolean primitive, Boolean boxed, boolean[] array);
+}
+`)
+	source := filepath.Join(repo, "Sample.java")
+	writeFixtureSource(t, source, "class Sample {}\n")
+	base := commitFixture(t, repo, "base")
+	const code = `class Sample {
+    void register(Flags callback) {}
+    void test() {
+        Flags local = (primitive, boxed, array) -> {};
+        register((primitive, boxed, array) -> {});
+    }
+}
+`
+	writeFixtureSource(t, source, code)
+	head := commitFixture(t, repo, "head")
+	policy := map[RuleID]int{MaxBooleanParameters: 0}
+	result := runPinnedTypeAdapter(t, repo, base, head, Java, policy)
+	if result.Status != Complete || len(result.Findings) != 2 {
+		t.Fatalf("want two proven lambda targets: %s %+v", result.Status, result.Findings)
+	}
+	for _, finding := range result.Findings {
+		if finding.Head == nil || *finding.Head != 1 {
+			t.Fatalf("boxed or array parameter counted as primitive: %+v", finding)
+		}
+	}
+	writeFixtureSource(t, source, "interface Other { void accept(int first, Boolean boxed, boolean[] array); }\n"+
+		strings.Replace(code, "    void test()", "    void register(Other callback) {}\n    void test()", 1))
+	head = commitFixture(t, repo, "ambiguous head")
+	result = runPinnedTypeAdapter(t, repo, base, head, Java, policy)
+	if result.Status != Partial || len(result.Findings) != 1 {
+		t.Fatalf("an ambiguous overload should leave only the assignment proof: %s %+v", result.Status, result.Findings)
 	}
 }
 

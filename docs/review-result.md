@@ -29,6 +29,16 @@ records whether the stage used the effective `policy` identified by
 the active checks, and `checkedFiles` counts the files checked. Per-file
 `coverage` records the path, language, status, reason and rule coverage.
 Rule coverage records the rule ID, status, reason and whether evidence was limited.
+An optional `limitations` array describes individual missing facts. Each
+entry has a `reason` and can include `revision`, `path`, `symbol`,
+`line` and `dependency`. A `violation` can carry limitations when
+the analyzer proves a finding and still lacks part of the rule's evidence.
+
+Consumers migrating from 0.4.2 can continue reading the primary rule
+`reason`. Update strict validators to the published schema before reading
+results with `limitations`. The array can be absent in saved reports. For a
+confirmed type metric lower bound, read the finding message and coverage.
+The finding's exact `head` measurement and `delta` are null.
 
 AI metadata holds the `compatibility` digests for the AI protocol and
 validator, the `runId` and `passId`, the AI stage's `status`, the recorded

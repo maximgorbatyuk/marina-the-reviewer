@@ -22,6 +22,9 @@ func (index typeSourceIndex) resolve(source analyzedSource, owner, name string, 
 	if index.language == Rust {
 		return index.resolveRust(source, owner, name, depth)
 	}
+	if index.language == Java {
+		return index.resolveJava(source, owner, name)
+	}
 	if id, found := index.findNested(scope, owner, name); found {
 		return id, true
 	}
@@ -37,6 +40,11 @@ func (index typeSourceIndex) resolve(source analyzedSource, owner, name string, 
 			return typeIdentity{}, false
 		}
 		return index.resolve(index.files[binding.path], "", binding.target, depth+1)
+	}
+	if index.language == TypeScript {
+		if id, known, claimed := index.resolveWebType(source, name); claimed {
+			return id, known
+		}
 	}
 	return index.resolveQualified(source, owner, name, depth)
 }
@@ -60,11 +68,10 @@ func (index typeSourceIndex) resolveImported(source analyzedSource, module, expo
 	if index.language == Go {
 		return index.resolveGoImported(source, module, exported, depth)
 	}
-	if (index.language != JavaScript && index.language != TypeScript) || !strings.HasPrefix(module, ".") {
+	if index.language != JavaScript && index.language != TypeScript {
 		return typeIdentity{}, false
 	}
-	filename := path.Join(path.Dir(source.path), module)
-	target, found := index.importedFile(filename)
+	target, found := index.resolveWebModule(source, module)
 	if !found {
 		return typeIdentity{}, false
 	}
@@ -133,7 +140,7 @@ func (index typeSourceIndex) resolveQualified(source analyzedSource, owner, name
 		}
 	}
 
-	if (index.language == Java || index.language == CSharp) && !strings.Contains(name, ".") {
+	if index.language == CSharp && !strings.Contains(name, ".") {
 		return index.resolveNamespace(source, name)
 	}
 	return typeIdentity{}, typeScalar(index.language, name)
@@ -141,12 +148,6 @@ func (index typeSourceIndex) resolveQualified(source analyzedSource, owner, name
 
 func (index typeSourceIndex) resolveNamespace(source analyzedSource, name string) (typeIdentity, bool) {
 	scope := index.scope(source)
-	if index.language == Java && source.metrics.packageName != "" {
-		if id, found := index.find(scope, source.metrics.packageName+"."+name); found {
-			return id, true
-		}
-	}
-
 	var candidate typeIdentity
 	for key, namespace := range source.metrics.typeAliases {
 		if !strings.HasPrefix(key, "namespace:") {
@@ -207,8 +208,8 @@ func resolveTSBoolean(index typeSourceIndex, source analyzedSource, owner, name 
 	if name == "any" || name == tsUnknownType {
 		return false, false
 	}
-	if module, exported, ok := strings.Cut(name, "#"); ok && strings.HasPrefix(module, ".") {
-		target, found := index.importedFile(path.Join(path.Dir(source.path), module))
+	if module, exported, ok := strings.Cut(name, "#"); ok {
+		target, found := index.resolveWebModule(source, module)
 		if !found {
 			return false, false
 		}

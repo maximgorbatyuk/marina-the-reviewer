@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3
+
+- Resolve more Java and TypeScript references, Java lambda parameter types, and JSX import usage from pinned declarations and configuration.
+- Compare callbacks across test edits and Java overload changes when the call site can be verified.
+- Keep Java Unicode literals in the duplicate corpus and use a compact index to check more source files within the memory budget.
+- Keep confirmed findings when part of a rule remains limited. Include the affected source, symbol, or dependency in coverage when available.
+
 ## 0.4.2
 
 - Set `review.inlineEligible` for static findings with a verified changed location and a concrete local fix. Keep suppressed findings with their reason, measurements, and severity.

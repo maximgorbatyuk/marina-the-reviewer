@@ -11,7 +11,7 @@ import (
 const (
 	maxDuplicateLiteralsPerFile = 4096
 	maxDuplicateTokensPerFile   = 65536
-	maxDuplicateTokens          = 1 << 19
+	maxDuplicateIndexBytes      = 64 << 20
 	maxDuplicateComparisons     = 1 << 21
 	duplicateHashFactor         = 1099511628211
 	duplicateLimit              = "duplicate_comparison_limit"
@@ -32,14 +32,19 @@ type duplicateToken struct {
 
 type duplicateFile struct {
 	source        analyzedSource
-	tokens        []duplicateToken
 	lines         []int
+	tokenLines    []duplicateTokenLines
 	significant   []int
 	statementEnds []int
+	blockStarts   []int
 	prefix        []uint64
 	project       []symbolLineBand
 	callables     []duplicateCallable
 	literalOnly   bool
+}
+
+type duplicateTokenLines struct {
+	first, last uint32
 }
 
 type duplicateOccurrence struct {
@@ -122,7 +127,7 @@ func duplicateMethods(language Language, before, after []*duplicateFile, powers 
 					continue
 				}
 				start, end := file.tokenSpan(span)
-				if !duplicateNonempty(file.tokens[start:end], budget) {
+				if !file.duplicateNonempty(start, end, budget) {
 					continue
 				}
 				occurrence := duplicateOccurrence{file: file, start: start, end: end, position: function.position, function: function}
@@ -147,11 +152,12 @@ func duplicateMethods(language Language, before, after []*duplicateFile, powers 
 	return groups, bodies, incomplete
 }
 
-func duplicateNonempty(tokens []duplicateToken, budget *duplicateBudget) bool {
-	for _, token := range tokens {
+func (file *duplicateFile) duplicateNonempty(start, end int, budget *duplicateBudget) bool {
+	for i := start; i < end; i++ {
 		if !budget.take() {
 			return false
 		}
+		token := file.tokenLexeme(i)
 		if token.value != "{" && token.value != "}" && token.value != ";" {
 			return true
 		}
@@ -347,7 +353,7 @@ func reportDuplicateGroups(ctx context.Context, id RuleID, rule RuleSettings, gr
 			path := occurrence.file.source.path
 			result := results[path]
 			if lineage.unverifiable(occurrence) {
-				result.limitRule(id, "duplicate_base_comparison_limited")
+				result.limitRuleAt(id, occurrence.comparisonLimitation())
 				results[path] = result
 				continue
 			}
@@ -358,6 +364,17 @@ func reportDuplicateGroups(ctx context.Context, id RuleID, rule RuleSettings, gr
 			results[path] = result
 		}
 	}
+}
+
+func (o duplicateOccurrence) comparisonLimitation() RuleLimitation {
+	detail := RuleLimitation{
+		Reason: "duplicate_base_comparison_limited", Revision: "head",
+		Path: o.file.source.path, Line: o.position.StartLine,
+	}
+	if owner := o.callable(); owner != nil {
+		detail.Symbol = owner.function.name
+	}
+	return detail
 }
 
 func duplicateFinding(id RuleID, rule RuleSettings, group *duplicateGroup, occurrence duplicateOccurrence, opaqueBase bool) Finding {

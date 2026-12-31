@@ -44,6 +44,9 @@ func javaTypeParts(ctx context.Context, root transit.Node, input javaLexicalInpu
 				name:  javaQualifiedName(owner, javaDeclarationTypeName(node, name, input.data)),
 				start: input.originalOffset(node.StartByte()), end: input.originalOffset(node.EndByte()),
 			}
+			if kind == "interface_declaration" {
+				part.javaSAM = javaFunctionalInterface(ctx, node, input.data)
+			}
 			if kind == "record_declaration" {
 				if list, ok := node.ChildByFieldName("parameters"); ok {
 					part.fields, _ = javaParameterSignature(ctx, list, input.data)

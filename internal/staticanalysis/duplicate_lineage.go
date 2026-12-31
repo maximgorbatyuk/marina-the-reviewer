@@ -107,10 +107,21 @@ func (lineage *duplicateLineage) indexPairs(ctx context.Context, before, after [
 	if err != nil {
 		return
 	}
+	moved := make(map[*functionMetrics]bool, len(pairs.transferred))
+	for _, prior := range pairs.transferred {
+		moved[prior] = true
+	}
 	for i, head := range pairs.after {
 		if callable := headCallables[head.function]; callable != nil {
+			prior := pairs.matched[i]
+			if moved[prior] {
+				prior = nil
+			}
+			if transfer := pairs.transferred[i]; transfer != nil {
+				prior = transfer
+			}
 			lineage.matches[callable] = &duplicateCallableMatch{
-				prior: baseCallables[pairs.matched[i]], uncertain: head.blocked || pairs.uncertain[i],
+				prior: baseCallables[prior], uncertain: head.blocked || pairs.uncertain[i],
 			}
 		}
 	}

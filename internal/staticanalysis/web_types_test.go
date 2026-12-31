@@ -1,6 +1,7 @@
 package staticanalysis
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,65 @@ import (
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
+
+func TestPinnedTypeScriptLibraryAndPathExports(t *testing.T) {
+	repo := t.TempDir()
+	fixtureGit(t, repo, "init", "-q")
+	writeFixtureSource(t, filepath.Join(repo, "tsconfig.json"), `{"compilerOptions":{"target":"ES2020","baseUrl":".","paths":{"@lib/*":["*"]}}}`)
+	writeFixtureSource(t, filepath.Join(repo, "model.ts"), "export interface Item {}\ninterface Hidden {}\n")
+	service := filepath.Join(repo, "Service.ts")
+	const before = `import {Item} from "@lib/model";
+interface Service { first: Item }
+`
+	writeFixtureSource(t, service, before)
+	base := commitFixture(t, repo, "base")
+	writeFixtureSource(t, service, `import {Item, Item as Second} from "@lib/model";
+interface Service { first: Item; result: Promise<Pick<Second, never>> }
+`)
+	head := commitFixture(t, repo, "head")
+	report := runPinnedTypeAdapter(t, repo, base, head, TypeScript, map[RuleID]int{MaxReferencedTypes: 1})
+	assertPinnedTypeAdapter(t, report, map[RuleID][2]int{MaxReferencedTypes: {1, 3}}, "Service.ts")
+
+	writeFixtureSource(t, service, `import {Hidden} from "@lib/model";
+interface Service { first: Hidden }
+`)
+	broken := commitFixture(t, repo, "missing export")
+	report = runPinnedTypeAdapter(t, repo, base, broken, TypeScript, map[RuleID]int{MaxReferencedTypes: 1})
+	if report.Status != Partial || len(report.Findings) != 0 {
+		t.Fatalf("an unexported symbol provided false type evidence: %s %+v", report.Status, report.Findings)
+	}
+}
+
+func TestPinnedTypeScriptPackageDeclarations(t *testing.T) {
+	const sourcePath = "src/check.ts"
+	const declPath = "node_modules/@sample/model/index.d.ts"
+	metrics, err := parseTypeScriptMetrics(t.Context(), &review.SourceSnapshot{
+		Path: declPath, Content: "export interface Item {}\ninterface Hidden {}\n",
+	}, ".ts")
+	if err != nil || !metrics.complete {
+		t.Fatalf("could not read declaration: %v", err)
+	}
+	source := analyzedSource{path: sourcePath, language: TypeScript}
+	index := indexTypes(t.Context(), TypeScript, []analyzedSource{{path: declPath, language: TypeScript, metrics: metrics}}, nil, nil)
+	const packagePath = "node_modules/@sample/model/package.json"
+	index.webProject.configs = map[string]json.RawMessage{
+		packagePath: json.RawMessage(`{"name":"@sample/model","types":"index.d.ts","exports":{".":{"types":"./index.d.ts","default":"./index.js"}}}`),
+	}
+	if actual, ok := index.resolve(source, "", "@sample/model#Item", 0); !ok || actual != (typeIdentity{declPath, "Item"}) {
+		t.Fatalf("named type declaration was not resolved: %+v", actual)
+	}
+	if _, ok := index.resolve(source, "", "@sample/model#Hidden", 0); ok {
+		t.Fatal("an unexported declaration became an import target")
+	}
+	index.webProject.configs["src/"+packagePath] = json.RawMessage(`{"name":"@sample/model","types":"missing.d.ts"}`)
+	if _, ok := index.resolve(source, "", "@sample/model#Item", 0); ok {
+		t.Fatal("the outer dependency supplied a type for a nearer package with absent declarations")
+	}
+	index.webProject.configs[packagePath] = json.RawMessage(`{"name":"@sample/model","types":"index.d.ts","typesVersions":{"*":{"*":["alternate/*"]}}}`)
+	if _, ok := index.resolve(analyzedSource{path: "check.ts"}, "", "@sample/model#Item", 0); ok {
+		t.Fatal("a version-dependent declaration was treated as unique")
+	}
+}
 
 func TestStaticWebTypeScope(t *testing.T) {
 	for _, tc := range []struct {

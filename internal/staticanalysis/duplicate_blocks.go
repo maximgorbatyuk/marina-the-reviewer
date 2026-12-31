@@ -68,9 +68,21 @@ func duplicateBlocks(
 		methods: duplicateMethodRanges(methods), byKey: map[duplicateKey][]*duplicateGroup{},
 		seen: map[duplicateBlockAlignment]duplicateBlockRegion{}, spans: map[duplicateBlockSpan]bool{},
 	}
-	base := index.scan(files[review.Base], review.Base)
-	index.compareHead(index.scan(files[review.Head], review.Head))
-	index.indexBase(base)
+	// Only Head matches can produce findings. Keep Base candidates for those
+	// matches so an unrelated corpus cannot fill the Base seed index.
+	index.compareWithin(budget.left-budget.left/3, func() {
+		index.compareHead(index.scan(files[review.Head], review.Head, nil))
+	})
+	if len(index.groups) != 0 && budget.left > 0 {
+		keys := make(map[duplicateKey]bool, len(index.groups))
+		for _, group := range index.groups {
+			example := group.after[0]
+			size := min(index.seedSize, example.end-example.start)
+			keys[example.file.key(example.start, example.start+size, index.powers)] = true
+		}
+		base := index.scan(files[review.Base], review.Base, keys)
+		index.indexBase(base)
+	}
 	return index.groups, index.limited || budget.left < 0
 }
 
@@ -93,7 +105,7 @@ func (file *duplicateFile) duplicateRegions() []duplicateBlockRegion {
 	if file.source.language == Java {
 		return file.executableDuplicateRegions(bodies)
 	}
-	cuts := []int{0, len(file.tokens)}
+	cuts := []int{0, file.tokenCount()}
 	excluded := make([]duplicateBlockRegion, 0, len(file.source.metrics.duplicateBlockExcluded))
 	for _, span := range file.source.metrics.duplicateBlockExcluded {
 		start, end := file.tokenSpan(span)
@@ -110,10 +122,10 @@ func (file *duplicateFile) duplicateRegions() []duplicateBlockRegion {
 		}
 		// A nested callable is part of its enclosing declaration's token sequence.
 		outerEnd = end
-		if start < end && file.tokens[start].value == "{" {
+		if start < end && file.tokenLexeme(start).value == "{" {
 			start++
 		}
-		if end > start && file.tokens[end-1].value == "}" {
+		if end > start && file.tokenLexeme(end-1).value == "}" {
 			end--
 		}
 		cuts = append(cuts, start, end)
@@ -143,10 +155,10 @@ func (file *duplicateFile) executableDuplicateRegions(bodies []duplicateBlockReg
 			continue
 		}
 		outerEnd = end
-		if file.tokens[start].value == "{" {
+		if file.tokenLexeme(start).value == "{" {
 			start++
 		}
-		if end > start && file.tokens[end-1].value == "}" {
+		if end > start && file.tokenLexeme(end-1).value == "}" {
 			end--
 		}
 		if start < end {
@@ -256,17 +268,17 @@ func (index *duplicateBlockIndex) recordBlockPair(a, b duplicateOccurrence) {
 }
 
 func (index *duplicateBlockIndex) sameToken(a, b duplicateSeed, offset int) bool {
-	return index.budget.take() && duplicateTokensEqual(a.file.tokens[a.start+offset], b.file.tokens[b.start+offset])
+	return index.budget.take() && duplicateTokensEqual(a.file.tokenLexeme(a.start+offset), b.file.tokenLexeme(b.start+offset))
 }
 
 func duplicateBlockStart(seed duplicateSeed, region duplicateBlockRegion, offset int) bool {
 	i := seed.start + offset
-	return i == region.start || duplicateStatementEnd(seed.file.tokens[i-1]) || seed.file.tokens[i-1].value == "{"
+	return i == region.start || duplicateStatementEnd(seed.file.tokenLexeme(i-1)) || seed.file.tokenLexeme(i-1).value == "{"
 }
 
 func duplicateBlockEnd(seed duplicateSeed, region duplicateBlockRegion, offset int) bool {
 	i := seed.start + offset
-	return i == region.end || duplicateStatementEnd(seed.file.tokens[i-1])
+	return i == region.end || duplicateStatementEnd(seed.file.tokenLexeme(i-1))
 }
 
 func duplicateStatementEnd(token duplicateToken) bool {
@@ -274,22 +286,22 @@ func duplicateStatementEnd(token duplicateToken) bool {
 }
 
 func (file *duplicateFile) blockOccurrence(start, end int) duplicateOccurrence {
-	first, last := file.tokens[start], file.tokens[end-1]
+	first, last := file.tokenLexeme(start), file.tokenLexeme(end-1)
 	return duplicateOccurrence{file: file, start: start, end: end, lines: file.blockLines(start, end),
 		position: file.position(branchSpan{first.start, last.end}), binding: file.blockBinding(start, end)}
 }
 
 func (file *duplicateFile) blockLines(start, end int) int {
-	first, last := file.tokens[start], file.tokens[end-1]
+	first, last := file.tokenLexeme(start), file.tokenLexeme(end-1)
 	a, _ := slices.BinarySearch(file.significant, first.line)
 	b, _ := slices.BinarySearch(file.significant, last.lastLine+1)
 	return b - a
 }
 
 func (file *duplicateFile) minimumBlockSize(start, end, minimum int) int {
-	line, _ := slices.BinarySearch(file.significant, file.tokens[start].line)
+	line, _ := slices.BinarySearch(file.significant, file.tokenLexeme(start).line)
 	target := file.significant[line+minimum-1]
-	last := start + sort.Search(end-start, func(i int) bool { return file.tokens[start+i].lastLine >= target })
+	last := start + sort.Search(end-start, func(i int) bool { return file.tokenLexeme(start+i).lastLine >= target })
 	boundary, _ := slices.BinarySearch(file.statementEnds, last+1)
 	if boundary < len(file.statementEnds) {
 		end = min(end, file.statementEnds[boundary])
@@ -301,10 +313,10 @@ func (file *duplicateFile) blockBinding(start, end int) string {
 	// Surrounding tokens separate a replacement from a surviving block with identical content.
 	var binding string
 	if start > 0 {
-		binding = file.tokens[start-1].value
+		binding = file.tokenLexeme(start - 1).value
 	}
-	if end < len(file.tokens) {
-		binding += "\x00" + file.tokens[end].value
+	if end < file.tokenCount() {
+		binding += "\x00" + file.tokenLexeme(end).value
 	}
 	return binding
 }

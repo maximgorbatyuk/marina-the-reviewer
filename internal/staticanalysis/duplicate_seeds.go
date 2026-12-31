@@ -7,7 +7,7 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
-func (index *duplicateBlockIndex) scan(files []*duplicateFile, revision review.Revision) duplicateSeeds {
+func (index *duplicateBlockIndex) scan(files []*duplicateFile, revision review.Revision, keys map[duplicateKey]bool) duplicateSeeds {
 	seeds := duplicateSeeds{}
 	for _, file := range files {
 		if !index.budget.take() {
@@ -19,7 +19,7 @@ func (index *duplicateBlockIndex) scan(files []*duplicateFile, revision review.R
 			if file.blockLines(region.start, region.end) < index.minimum {
 				continue
 			}
-			if !index.scanRegion(seeds, file, region, revision) {
+			if !index.scanRegion(seeds, file, region, revision, keys) {
 				return seeds
 			}
 		}
@@ -28,31 +28,34 @@ func (index *duplicateBlockIndex) scan(files []*duplicateFile, revision review.R
 }
 
 func (index *duplicateBlockIndex) scanRegion(
-	seeds duplicateSeeds, file *duplicateFile, region duplicateBlockRegion, revision review.Revision,
+	seeds duplicateSeeds, file *duplicateFile, region duplicateBlockRegion, revision review.Revision, keys map[duplicateKey]bool,
 ) bool {
-	for start := region.start; start < region.end; start++ {
+	next, _ := slices.BinarySearch(file.blockStarts, region.start+1)
+	for start := region.start; start < region.end; {
 		if !index.budget.take() {
 			return false
 		}
 		seed := duplicateSeed{file: file, start: start}
-		if !duplicateBlockStart(seed, region, 0) {
-			continue
-		}
 		if start+index.seedSize <= region.end && index.minimum <= file.blockLines(start, region.end) {
 			if revision == review.Head {
 				seed.required = max(index.seedSize, file.minimumBlockSize(start, region.end, index.minimum))
 			}
-			index.addSeed(seeds, seed, index.seedSize)
+			index.addWantedSeed(seeds, seed, index.seedSize, keys)
 		}
-		if !index.scanShortSeeds(seeds, seed, region) {
+		if !index.scanShortSeeds(seeds, seed, region, keys) {
 			return false
 		}
+		if next == len(file.blockStarts) {
+			break
+		}
+		start = file.blockStarts[next]
+		next++
 	}
 	return true
 }
 
 func (index *duplicateBlockIndex) scanShortSeeds(
-	seeds duplicateSeeds, seed duplicateSeed, region duplicateBlockRegion,
+	seeds duplicateSeeds, seed duplicateSeed, region duplicateBlockRegion, keys map[duplicateKey]bool,
 ) bool {
 	// Short matches can meet the line minimum with sparse syntax or multiline tokens.
 	end := min(seed.start+index.seedSize-1, region.end)
@@ -64,15 +67,21 @@ func (index *duplicateBlockIndex) scanShortSeeds(
 			return false
 		}
 		if duplicateBlockEnd(seed, region, size) && seed.file.blockLines(seed.start, seed.start+size) >= index.minimum {
-			index.addSeed(seeds, duplicateSeed{file: seed.file, start: seed.start, required: size}, size)
+			index.addWantedSeed(seeds, duplicateSeed{file: seed.file, start: seed.start, required: size}, size, keys)
 		}
 	}
 	return true
 }
 
 func (index *duplicateBlockIndex) addSeed(seeds duplicateSeeds, seed duplicateSeed, size int) {
+	index.addWantedSeed(seeds, seed, size, nil)
+}
+
+func (index *duplicateBlockIndex) addWantedSeed(seeds duplicateSeeds, seed duplicateSeed, size int, keys map[duplicateKey]bool) {
 	key := seed.file.key(seed.start, seed.start+size, index.powers)
-	seeds[key] = append(seeds[key], seed)
+	if keys == nil || keys[key] {
+		seeds[key] = append(seeds[key], seed)
+	}
 }
 
 func (index *duplicateBlockIndex) compareHead(seeds duplicateSeeds) {
@@ -90,9 +99,7 @@ func (index *duplicateBlockIndex) compareHead(seeds duplicateSeeds) {
 			cmp.Compare(a.tokens, b.tokens),
 		)
 	})
-	// Base needs its own share to verify Head matches before they can be reported.
-	headLimit := index.budget.left - index.budget.left/4
-	index.compareWithin(headLimit, func() {
+	index.compareWithin(index.budget.left, func() {
 		for _, key := range keys {
 			if index.budget.left <= 0 || index.budget.ctx.Err() != nil || len(index.groups) >= maxDuplicateBlockGroups {
 				index.limited = true

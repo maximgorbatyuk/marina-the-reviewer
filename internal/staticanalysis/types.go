@@ -19,6 +19,7 @@ type typePart struct {
 	partial, extension       bool
 	reasons                  map[RuleID]string
 	position                 Range
+	javaSAM                  *javaFunctionalSignature
 }
 
 type typeIdentity struct{ scope, name string }
@@ -39,6 +40,8 @@ type typeAliasBinding struct{ path, target string }
 
 type typeSourceIndex struct {
 	language      Language
+	webProject    webProject
+	webGlobals    map[typeIdentity]typeIdentity
 	files         map[string]analyzedSource
 	types         map[typeIdentity]*indexedType
 	javaNames     map[typeIdentity]typeIdentity
@@ -63,7 +66,10 @@ func typeSourcesEnabled(policy Policy, language Language) bool {
 	return typesEnabled(policy, language) || policy.Rule(language, MaxBooleanParameters).Enabled
 }
 
-type webSourceKey struct{ path, digest string }
+type webSourceKey struct {
+	path, digest string
+	jsx          jsxRuntime
+}
 
 func (s Selection) parseMetrics(ctx context.Context, source *review.SourceSnapshot, suffix string) (sourceMetrics, error) {
 	language := DetectLanguage(source.Path)
@@ -71,11 +77,12 @@ func (s Selection) parseMetrics(ctx context.Context, source *review.SourceSnapsh
 	if language != JavaScript && language != TypeScript {
 		return parse(ctx, source, suffix)
 	}
-	key := webSourceKey{source.Path, source.Sha256}
+	runtime := s.webProjects[source.Revision].jsx(source.Path, suffix)
+	key := webSourceKey{source.Path, source.Sha256, runtime}
 	if metrics, exists := s.webCache[key]; exists {
 		return metrics, ctx.Err()
 	}
-	metrics, err := parse(ctx, source, suffix)
+	metrics, err := parseWebSource(ctx, source, suffix, language, runtime)
 	if err == nil {
 		s.webCache[key] = metrics
 	}
@@ -84,11 +91,16 @@ func (s Selection) parseMetrics(ctx context.Context, source *review.SourceSnapsh
 
 func (s *Selection) contextSuffixes(policy Policy) []string {
 	languages := map[Language]bool{}
+	webConfig := false
 	for _, file := range s.files {
 		if file.coverage.Status != coverageChecked {
 			continue
 		}
 		language := file.coverage.Language
+		if language == TypeScript && typeSourcesEnabled(policy, language) ||
+			(language == JavaScript || language == TypeScript) && policy.Rule(language, UnusedImport).Enabled {
+			webConfig = true
+		}
 		if typeSourcesEnabled(policy, language) {
 			languages[language], s.typeContext = true, true
 		} else if duplicatesEnabled(policy, language) || language == Go && policy.Rule(Go, IgnoredError).Enabled {
@@ -103,6 +115,9 @@ func (s *Selection) contextSuffixes(policy Policy) []string {
 		if languages[suffix.language] {
 			suffixes = append(suffixes, suffix.suffix)
 		}
+	}
+	if webConfig {
+		suffixes = append(suffixes, webConfigNames...)
 	}
 	return suffixes
 }

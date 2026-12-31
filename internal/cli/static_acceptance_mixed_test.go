@@ -119,6 +119,7 @@ func TestStaticMixedReviewAcceptance(t *testing.T) {
 	if code != 3 || diagnostic != "" {
 		t.Fatalf("static exit %d: %s", code, diagnostic)
 	}
+	assertNativeSchema(t, raw)
 	static := decodeStaticTestResult(t, raw)
 	if static.Static.Status != staticanalysis.Partial || testValue(static.Revision.ManifestSha256) != snapshot.Snapshot.ManifestSha256 {
 		t.Fatal("unexpected static report status or identity")
@@ -200,6 +201,15 @@ func assertMixedCoverage(t *testing.T, result reviewoutput.Result) {
 		}) {
 		t.Errorf("malformed supported source lacks limited parser coverage: %+v", broken)
 	}
+	if !slices.ContainsFunc(coverage["Sample.java"].Rules, func(rule reviewoutput.RuleCoverage) bool {
+		return rule.RuleID == staticanalysis.MaxReferencedTypes && rule.Status == "limited" &&
+			slices.ContainsFunc(rule.Limitations, func(detail staticanalysis.RuleLimitation) bool {
+				return detail.Revision == "head" && detail.Path == "Sample.java" &&
+					detail.Symbol == "Sample" && detail.Dependency == "external.api.Missing"
+			})
+	}) {
+		t.Error("native coverage lost the unresolved Java dependency")
+	}
 	if !slices.ContainsFunc(result.StaticFindings, func(f reviewoutput.Finding) bool {
 		return testValue(f.RuleID) == string(staticanalysis.DuplicateMethods) && testValue(f.Location.Path) == "sample.go" &&
 			slices.ContainsFunc(f.Location.Related, func(r reviewoutput.Position) bool { return testValue(r.Path) == "context.go" })
@@ -233,7 +243,7 @@ func mixedReviewFixture(t *testing.T, cwd string) (string, string, string) {
 	}
 	for name, data := range map[string]string{
 		"sample.go":   "package sample\n// " + strings.Repeat("é", 130) + "\n" + expanded.String() + "func copied() int { return 231 }\n",
-		"Sample.java": expanded.String() + "class Sample { int calculate() { return 84; } }\n",
+		"Sample.java": expanded.String() + "import external.api.Missing;\nclass Sample { Missing value; int calculate() { return 84; } }\n",
 		"Sample.cs":   expanded.String() + "class Sample { int Calculate() { return 85; } }\n",
 		"small.ts":    expanded.String() + "export function message(): string { return \"shared literal\"; }\n",
 		"small.mjs":   expanded.String() + "export function message() { return \"a separate literal\"; }\n",
