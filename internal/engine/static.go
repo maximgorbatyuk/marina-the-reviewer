@@ -290,6 +290,10 @@ func validateStaticReport(ctx context.Context, report staticanalysis.Result) err
 			(finding.Threshold != nil && finding.Threshold.Value != rule.Threshold) {
 			return errors.New("saved static finding does not match its policy")
 		}
+		if decision := finding.Publication; decision != nil &&
+			decision.InlineEligible != (decision.SuppressionReason == "") {
+			return errors.New("saved static finding has an invalid publication decision")
+		}
 		switch finding.Severity {
 		case staticanalysis.Info, staticanalysis.Warning, staticanalysis.Error, staticanalysis.Critical:
 		default:

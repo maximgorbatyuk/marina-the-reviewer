@@ -269,12 +269,16 @@
 {{define "static-finding"}}
 <article class="comment static-comment">
   <div class="comment-context">
-    <span class="badge static-badge">Static · {{.Severity}}</span>
+    <span class="badge static-badge">{{if .Publication}}{{if .Publication.InlineEligible}}Static recommendation{{else}}Static diagnostic{{end}}{{else}}Static{{end}} · {{.Severity}}</span>
     {{if .Line}}<span>line {{.Line}}:{{.Column}}</span>{{end}}
     {{if .Symbol}}<code>{{.Symbol}}</code>{{end}}
   </div>
   <h3><code>{{.Rule}}</code></h3>
+  {{if and .Publication (not .Publication.InlineEligible)}}
+  <p>Publication decision <code>{{.Publication.SuppressionReason}}</code></p>
+  {{else}}
   <p>{{.Message}}</p>
+  {{end}}
   {{if .Measurement}}<p>{{.Measurement}}</p>{{end}}
   {{range .Related}}<p>Related <code>{{.Path}}:{{.Range.StartLine}}:{{.Range.StartColumn}}</code></p>{{end}}
 </article>

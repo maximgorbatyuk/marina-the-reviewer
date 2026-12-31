@@ -179,13 +179,16 @@ func webRecordCatch(ctx context.Context, node transit.Node, tryBody branchSpan, 
 	}
 }
 
-func (path *webBranchPath) recordTernary(node transit.Node, evidence *branchEvidence) {
+func (path *webBranchPath) recordTernary(node transit.Node, source []byte, evidence *branchEvidence) {
 	if path.ternary != (transit.Node{}) {
 		outerCondition, outerOK := path.ternary.ChildByFieldName("condition")
 		innerCondition, innerOK := node.ChildByFieldName("condition")
 		outerAlternative, alternativeOK := path.ternary.ChildByFieldName("alternative")
 		if outerOK && innerOK && alternativeOK {
-			evidence.nestedTernary(webBranchSpan(outerCondition), webBranchSpan(innerCondition), webBranchSpan(path.ternary), webBranchSpan(node), webBranchSpan(outerAlternative))
+			actions := transitTernaryActions(path.ternary, node, func(action transit.Node) transit.Node {
+				return webTernaryAction(action, path.ternary, source)
+			})
+			evidence.nestedTernary(webBranchSpan(outerCondition), webBranchSpan(innerCondition), webBranchSpan(path.ternary), webBranchSpan(node), webBranchSpan(outerAlternative), actions)
 		}
 	}
 	path.ternary = node

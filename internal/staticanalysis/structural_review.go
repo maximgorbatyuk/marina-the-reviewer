@@ -26,8 +26,12 @@ type sourceMetrics struct {
 	duplicateTokenLimited  bool
 	duplicateContent       string
 	duplicateBoundaries    map[int]bool
+	duplicateBlockExcluded []branchSpan
+	javaInitializers       []branchSpan
 	duplicateLiterals      []duplicateLiteral
 	duplicateLiteralReason string
+	javaLiteralCatalog     javaLiteralCatalog
+	javaScenarios          map[int][]javaScenarioProof
 	style                  styleEvidence
 }
 
@@ -53,6 +57,10 @@ type functionMetrics struct {
 	duplicateBody                               branchSpan
 	duplicateShape                              string
 	duplicateSynthetic                          bool
+	duplicateProxy                              *webProxyMock
+	callChainRange                              Range
+	javaMvcChains                               []javaMvcEvidence
+	javaSharedCalls                             javaSharedCalls
 }
 
 type booleanParameterReference struct {
@@ -423,6 +431,9 @@ func (result *structuralFileResult) compareFunctionMetrics(
 			break
 		}
 		finding.DeclaringType, finding.Symbol = match.function.owner, match.function.name
+		if id == MaxCallChainLength {
+			refineCallChainFinding(&finding, match)
+		}
 		result.findings = append(result.findings, finding)
 	}
 }

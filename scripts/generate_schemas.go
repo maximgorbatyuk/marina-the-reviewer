@@ -72,6 +72,11 @@ func shapeFor(t reflect.Type, native bool) map[string]any {
 				"type":                 []string{"object", "null"},
 				"additionalProperties": map[string]any{"type": "integer", "minimum": 0, "maximum": 1<<31 - 1},
 			}
+		case reflect.TypeFor[staticanalysis.Publication]():
+			properties["suppressionReason"] = map[string]any{"type": "string", "minLength": 1}
+			schema["if"] = map[string]any{"properties": map[string]any{"inlineEligible": map[string]any{"const": false}}}
+			schema["then"] = map[string]any{"required": []string{"suppressionReason"}}
+			schema["else"] = map[string]any{"not": map[string]any{"required": []string{"suppressionReason"}}}
 		case reflect.TypeFor[engine.ExecutionArchive](), reflect.TypeFor[engine.BundleArchive]():
 			properties["reviewStatus"] = map[string]any{"enum": []string{"complete", "partial", "failed", "unknown"}}
 		}

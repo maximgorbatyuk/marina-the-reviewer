@@ -107,6 +107,7 @@ func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit
 	}
 	if m.remaining > 0 && ctx.Err() == nil {
 		m.recordUnused()
+		duplicates.jestProxyGlobals = !outer.dynamic && outer.resolve("jest", false) == nil && outer.resolve("Proxy", false) == nil
 		for i := range style.names {
 			if m.jsxNames[style.names[i].span.start] {
 				style.names[i].kind = styleTypeName

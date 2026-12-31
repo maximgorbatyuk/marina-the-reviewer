@@ -73,6 +73,14 @@ complete range is exclusive. A single AI line fills only `startLine`. An
 AI evidence span ending on line 7 includes line 7 and is encoded with
 `endLine: 8`. Unknown columns stay null.
 
+New static findings use the existing `review` object. A recommendation
+sets `inlineEligible` to `true` and `inlineSuppressionReason` to `null`.
+A local diagnostic sets `inlineEligible` to `false` and includes a reason
+such as `low_actionability`, `unchanged_target`, `moved_only`,
+`duplicate_cause` or `unverified_evidence`. Static findings set `runId`,
+`passId`, `chunkId` and `purpose` to `null`. Legacy saved findings without
+a publication decision still emit `review: null`.
+
 The reserved security object has nullable strings `category`, `change` and
 `originalSeverity`, string arrays `detectors` and `cweIds`, an
 `advisories` array, and nullable `component` and `artifact` objects.
@@ -110,6 +118,11 @@ In JavaScript, for example, `result.ai === null` checks whether an AI result
 exists, while `result.aiFindings.length === 0` checks whether that array has
 any findings. Use `finding.measurement?.base ?? null` to keep an actual zero.
 Use `finding.review?.inlineEligible ?? null` to keep an actual false.
+A publishing consumer should check `review.inlineEligible` and then resolve
+the supplied position against the pinned diff. Keep an explicitly suppressed
+static finding available for local diagnostics and omit it from author-facing
+discussions and summaries. A null review on a legacy finding has no recorded
+publication decision.
 If a review fails before it has a result to publish, inspect the exit code and
 stderr.
 
@@ -228,7 +241,14 @@ A line-length finding from a local static review.
       "value": 38
     }
   },
-  "review": null,
+  "review": {
+    "runId": null,
+    "passId": null,
+    "chunkId": null,
+    "inlineSuppressionReason": "low_actionability",
+    "purpose": null,
+    "inlineEligible": false
+  },
   "evidence": [],
   "security": null
 }

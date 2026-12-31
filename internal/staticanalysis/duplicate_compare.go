@@ -85,7 +85,7 @@ func (c duplicateComparison) reportStrings(
 		lineage.budget.left = c.lineage.budget.left
 	}
 	groups := duplicateStrings(ctx, before, after, minimum)
-	reportDuplicateGroups(ctx, DuplicateStringLiterals, rule, groups, lineage, a.results)
+	reportLiteralGroups(ctx, rule, groups, lineage, after, a.results)
 	if indexed.literalLimit != "" {
 		c.limits[DuplicateStringLiterals] = indexed.literalLimit
 	}

@@ -47,6 +47,14 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 		sites = append(sites, webBranchRegion(ctx, input, root, "", "", "program", "", &branchShapeBudget))
 	}
 	semantic := collectWebSemanticEvidence(ctx, input, root, &duplicates, &style)
+	if duplicates.jestProxyGlobals && styleTestPath(source.Path) {
+		proxies := webProxyMocks(ctx, root, input, tokens)
+		for i := range sites {
+			if proxy, ok := proxies[sites[i].start]; ok {
+				sites[i].duplicateProxy = &proxy
+			}
+		}
+	}
 	for i := range sites {
 		if evidence := semantic[sites[i].start]; evidence != nil {
 			sites[i].semantic = *evidence
@@ -60,6 +68,14 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 		return sourceMetrics{}, err
 	}
 	result.types, result.typeAliases = types.parts, types.aliases
+	for declaration := range root.NamedChildren() {
+		if err := ctx.Err(); err != nil {
+			return sourceMetrics{}, err
+		}
+		if webNonExecutableDeclaration(declaration) {
+			result.duplicateBlockExcluded = append(result.duplicateBlockExcluded, webBranchSpan(declaration))
+		}
+	}
 	result.style = style
 	if err := duplicates.finish(ctx, source.Content, &result); err != nil {
 		return sourceMetrics{}, err
@@ -75,6 +91,24 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 
 func webTrivia(kind string) bool {
 	return kind == "comment" || kind == "hash_bang_line"
+}
+
+func webNonExecutableDeclaration(node transit.Node) bool {
+	switch node.Kind() {
+	case "import_statement", "interface_declaration", "type_alias_declaration", "ambient_declaration":
+		return true
+	case "export_statement":
+		if _, reexport := node.ChildByFieldName("source"); reexport {
+			return true
+		}
+		if declaration, declared := node.ChildByFieldName("declaration"); declared {
+			switch declaration.Kind() {
+			case "interface_declaration", "type_alias_declaration", "ambient_declaration":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type webScope struct {
@@ -139,6 +173,7 @@ func collectWebFunctions(ctx context.Context, input []byte, node, parent transit
 			},
 			start: node.StartByte(), end: node.EndByte(), bodyStart: body.StartByte(), bodyEnd: body.EndByte(),
 			branches: flow.branches, duplicateShape: webBranchShape(ctx, &duplicates.shapeBudget, body),
+			callChain: flow.structure.chainSpan,
 		})
 		scope.function = webQualifiedName(scope.function, name)
 	}
@@ -308,6 +343,7 @@ type webFlowPath struct {
 	functionBindings                                        map[string]struct{}
 	branch                                                  webBranchPath
 	skipBranches                                            bool
+	chainSpan                                               branchSpan
 }
 
 func (p *webFlowPath) enterControl(flow *webFlow) {
@@ -405,7 +441,7 @@ func measureWebBranch(ctx context.Context, input []byte, node transit.Node, path
 		path.enterControl(flow)
 	case "ternary_expression":
 		if !path.skipBranches {
-			path.branch.recordTernary(node, &flow.branches)
+			path.branch.recordTernary(node, input, &flow.branches)
 		}
 		flow.complexity++
 		path.enterControl(flow)
@@ -453,8 +489,11 @@ func measureWebBranch(ctx context.Context, input []byte, node transit.Node, path
 	flow.nesting = max(flow.nesting, path.nesting)
 	flow.structure.localVariables += webLocalBindings(ctx, input, node, path.parent, path.functionBindings)
 	if kind == "call_expression" || kind == "new_expression" {
+		if path.chain == 0 {
+			path.chainSpan = webBranchSpan(node)
+		}
 		path.chain++
-		flow.structure.callChain = max(flow.structure.callChain, path.chain)
+		flow.structure.recordChain(path.chain, path.chainSpan)
 	}
 	var receiver, alternativeReceiver transit.Node
 	if path.chain > 0 {

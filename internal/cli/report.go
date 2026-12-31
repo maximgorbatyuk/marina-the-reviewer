@@ -58,6 +58,7 @@ type htmlStaticFinding struct {
 	Rule, Severity, Symbol, Message, Measurement string
 	Line, Column                                 int
 	Related                                      []staticanalysis.RelatedLocation
+	Publication                                  *staticanalysis.Publication
 }
 
 type htmlStaticLimitation struct {
@@ -276,9 +277,9 @@ func htmlStaticReport(report staticanalysis.Result, files []htmlReviewFile, newP
 		line, column        int
 	}
 	groups := map[groupKey]int{}
-	data.StringGroups = report.StringDuplicateGroups()
+	data.StringGroups = report.LegacyStringDuplicateGroups()
 	for _, finding := range report.Findings {
-		if finding.HasStringDuplicateGroup() {
+		if finding.Publication == nil && finding.HasStringDuplicateGroup() {
 			if index, ok := newPaths[finding.Path]; ok {
 				files[index].CommentCount++
 			}
@@ -292,17 +293,19 @@ func htmlStaticReport(report staticanalysis.Result, files []htmlReviewFile, newP
 		}
 		card := htmlStaticFinding{
 			Rule: string(finding.RuleID), Severity: string(finding.Severity), Line: finding.Range.StartLine, Column: finding.Range.StartColumn,
-			Message: finding.Message, Measurement: htmlStaticMeasurement(finding), Related: finding.Related,
+			Message: finding.Message, Measurement: htmlStaticMeasurement(finding), Related: finding.Related, Publication: finding.Publication,
 		}
 		target, groupPath := &data.UnplacedGroups, finding.Path
 		if fileIndex, ok := newPaths[finding.Path]; ok {
 			file := &files[fileIndex]
-			file.CommentCount++
-			if file.SkipReason == "" && card.Line > 0 && finding.RuleID != staticanalysis.MaxFileLines {
-				if line := file.findDiffLine(nil, &card.Line); line != nil {
-					card.Symbol = symbol
-					line.StaticFindings = append(line.StaticFindings, card)
-					continue
+			if card.Publication == nil || card.Publication.InlineEligible {
+				file.CommentCount++
+				if file.SkipReason == "" && card.Line > 0 && finding.RuleID != staticanalysis.MaxFileLines {
+					if line := file.findDiffLine(nil, &card.Line); line != nil {
+						card.Symbol = symbol
+						line.StaticFindings = append(line.StaticFindings, card)
+						continue
+					}
 				}
 			}
 			target, groupPath = &file.StaticGroups, ""

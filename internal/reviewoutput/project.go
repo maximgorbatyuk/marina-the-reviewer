@@ -102,6 +102,12 @@ func staticFinding(f staticanalysis.Finding) Finding {
 	case staticanalysis.Info, staticanalysis.Warning, staticanalysis.Error, staticanalysis.Critical:
 		result.Severity = optionalText(f.Severity)
 	}
+	if decision := f.Publication; decision != nil {
+		result.Review = &Review{
+			InlineEligible:          pointer(decision.InlineEligible),
+			InlineSuppressionReason: optionalText(decision.SuppressionReason),
+		}
+	}
 	path, span := optionalText(f.Path), staticRange(f.Range)
 	if path != nil || span != nil || len(f.Related) != 0 {
 		result.Location = &Location{Path: path, Head: position("head", path, span),

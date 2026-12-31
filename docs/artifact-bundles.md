@@ -150,6 +150,18 @@ static stage and execution evidence. The manifest and native result carry
 the overall status. `StaticReviewArchive` includes the local decision, source
 and timing metadata, and `staticRef`.
 
+The stored static report records each new finding's `publication` decision
+before the static stage digest is calculated. It carries `inlineEligible` and,
+for suppressed diagnostics, `suppressionReason`. Resuming or recovering a
+bundle uses the saved policy and publication decisions. Earlier reports omit
+`publication`, keep their original digest and emit `review: null` for those
+findings in the native result.
+
+For a string literal recommendation, the stored finding can include
+`stringDuplicateAnchor` when the measured group's companion differs from the
+recommendation's related locations. Local grouping uses that anchor. The native
+review result uses the related locations established for the recommendation.
+
 A plan's prepared batches are references to `ReviewPreparedBatch` version 2. Each
 contains `documentSha256` and `batch`, where the existing prepared batch retains
 empty graph arrays and the full graph SHA. The reader checks the document hash,

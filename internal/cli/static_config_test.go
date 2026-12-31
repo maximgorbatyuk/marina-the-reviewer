@@ -97,18 +97,6 @@ func writeStaticTestConfig(t *testing.T, cwd, config string) string {
 	return path
 }
 
-type staticTestResult struct {
-	Kind         string
-	Status       string
-	Reason       string
-	CheckedFiles int
-	Findings     []struct {
-		Path     string
-		RuleID   string
-		Severity string
-	}
-}
-
 func decodeStaticTestResult(t *testing.T, out []byte) reviewoutput.Result {
 	t.Helper()
 	result := decodeNativeTest(t, out)

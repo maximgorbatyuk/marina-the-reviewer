@@ -49,21 +49,26 @@ type RelatedLocation struct {
 
 // Finding records a change in Head and the available measurements behind it.
 type Finding struct {
-	Source        string            `json:"source"`
-	RuleID        RuleID            `json:"ruleId"`
-	Language      Language          `json:"language"`
-	Severity      Severity          `json:"severity"`
-	Path          string            `json:"path"`
-	DeclaringType string            `json:"declaringType,omitempty"`
-	Symbol        string            `json:"symbol,omitempty"`
-	Range         Range             `json:"range"`
-	SymbolRange   *Range            `json:"symbolRange,omitempty"`
-	Related       []RelatedLocation `json:"related,omitempty"`
-	Message       string            `json:"message"`
-	Base          *int              `json:"base,omitempty"`
-	Head          *int              `json:"head,omitempty"`
-	Delta         *int              `json:"delta,omitempty"`
-	Threshold     *Threshold        `json:"threshold,omitempty"`
+	Source                string            `json:"source"`
+	RuleID                RuleID            `json:"ruleId"`
+	Language              Language          `json:"language"`
+	Severity              Severity          `json:"severity"`
+	Path                  string            `json:"path"`
+	DeclaringType         string            `json:"declaringType,omitempty"`
+	Symbol                string            `json:"symbol,omitempty"`
+	Range                 Range             `json:"range"`
+	SymbolRange           *Range            `json:"symbolRange,omitempty"`
+	Related               []RelatedLocation `json:"related,omitempty"`
+	Message               string            `json:"message"`
+	Base                  *int              `json:"base,omitempty"`
+	Head                  *int              `json:"head,omitempty"`
+	Delta                 *int              `json:"delta,omitempty"`
+	Threshold             *Threshold        `json:"threshold,omitempty"`
+	Publication           *Publication      `json:"publication,omitempty"`
+	StringDuplicateAnchor *RelatedLocation  `json:"stringDuplicateAnchor,omitempty"`
+
+	publicationCause      string
+	publicationExtraction []RelatedLocation
 }
 
 // RuleCoverage distinguishes a clear check from a rule that was disabled or limited.
@@ -243,6 +248,9 @@ func (s Selection) Analyze(ctx context.Context, policy Policy) (Result, error) {
 		return Result{}, err
 	}
 	if err := s.collectCoverage(ctx, policy, structures, &result); err != nil {
+		return Result{}, err
+	}
+	if err := s.finalizePublication(ctx, result.Findings); err != nil {
 		return Result{}, err
 	}
 	slices.SortFunc(result.Coverage, func(a, b FileCoverage) int { return cmp.Compare(a.Path, b.Path) })

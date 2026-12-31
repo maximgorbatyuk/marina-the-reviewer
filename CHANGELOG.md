@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2
+
+- Set `review.inlineEligible` for static findings with a verified changed location and a concrete local fix. Keep suppressed findings with their reason, measurements, and severity.
+- Combine findings that share one verified fix and retain the related locations as evidence. Recommend fixes for supported repeated literals, duplicate call sequences and Jest Proxy factories, Java MockMvc chains, and nested ternaries.
+- Exclude package and import declarations from duplicate code block checks. In Java, compare executable bodies, including initializer blocks and lambdas declared in fields.
+- Show publication decisions in HTML and terminal reports. Save them in static reports and reuse them when resuming a review.
+
 ## 0.4.1
 
 - Publish one unversioned native `ReviewResult` from review and run, including artifact-backed reviews. Static and AI findings use the same shape, with explicit nulls and empty arrays.

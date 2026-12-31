@@ -39,6 +39,23 @@ the decision to proceed with AI for later use, create a plan with
 `plan --mode all --input snapshot.json`. The default `plan` mode is `ai`.
 For bundles and offline exports, see [Native artifact bundles](artifact-bundles.md).
 
+## Review recommendations and diagnostics
+
+Every finding from a new static pass records a publication decision. A
+recommendation needs a verified changed expression and a concrete local fix.
+Each recommendation describes the change, its impact and the proposed edit
+in Russian. When detectors confirm that one fix addresses multiple findings,
+the most specific changed location represents the recommendation. Related
+locations record the evidence for that recommendation.
+
+Formatting violations and counts alone remain local diagnostics. The JSON
+preserves their measurements, severity and coordinates. HTML and terminal
+reports label their publication reason and display the recorded measurements
+and locations. Diagnostics still contribute to `--fail-on` and
+`--stop-before-ai-on`. Check the [result contract](review-result.md) for
+publication fields and the [coverage section](#languages-and-coverage) for
+analysis gaps.
+
 ## Configure the policy
 
 A new static pass reads `.marinadoreview/config.toml` from the process's
@@ -196,6 +213,13 @@ For example, a minimum of 10 significant lines reports new matching blocks of
 | `MAX_SWITCH_CASES` | 10 | Distinct branches in a switch or equivalent selection. Shared labels count once. A separate default body counts as a branch. |
 | `MAX_CALL_CHAIN_LENGTH` | 4 | Linked calls in a chain. `a.b().c().d()` has three calls. Field access and calls inside arguments do not extend the chain. |
 
+Call chain findings locate the measured expression and retain the enclosing
+declaration range when available. A verified Java MockMvc chain can receive
+a recommendation when the checks on a single response cover both its
+contract and the absence of scenario input in its body. When an unchanged
+chain start prevents inline placement, the analyzer can use a changed matcher
+and include the whole chain as related evidence.
+
 ### Complexity and nesting
 
 | Rule | Default maximum | What it measures |
@@ -210,12 +234,19 @@ For example, a minimum of 10 significant lines reports new matching blocks of
 
 | Rule | Default minimum | What it reports |
 | --- | ---: | --- |
-| `DUPLICATE_CODE_BLOCKS` | 10 significant lines | Matching fragments within or across available files of the same language. |
+| `DUPLICATE_CODE_BLOCKS` | 10 significant lines | Matching fragments within or across available files of the same language. Both sides exclude recognized package and import declarations. Java compares executable bodies, including static and instance initializer blocks and lambdas declared in fields. |
 | `DUPLICATE_METHODS` | — | Different functions or methods with the same nonempty body, regardless of name or body length. |
 | `DUPLICATE_CONDITIONS` | — | A condition that repeats an earlier stable condition in the same `if / else if` chain. |
 | `IDENTICAL_BRANCHES` | — | Nonempty branches of the same `if / else if / else` chain with matching bodies. |
 | `DUPLICATE_STRING_LITERALS` | 3 occurrences | The same decoded string of at least four code points in the available sources for one language and one revision. Comments and import paths are excluded. |
 | `DUPLICATE_SWITCH_CASES` | — | Separate branches in one switch or equivalent selection with matching nonempty bodies. |
+
+A repeated literal needs a confirmed common role and a new or changed use
+with a shared local fix before the analyzer recommends a change. Counts can
+include equal literals with other roles. Related locations on a recommendation
+identify uses that support the same fix. Examples of supported method
+recommendations include matching call sequences in one Java class and
+equivalent Jest Proxy factories for different modules in one test file.
 
 ### Potential errors and simplifications
 
@@ -231,6 +262,9 @@ For example, a minimum of 10 significant lines reports new matching blocks of
 | `REDUNDANT_BOOLEAN_COMPARISON` | A comparison with `true` or `false` that can be simplified without changing the result, including when the operand could be null. |
 | `UNNECESSARY_ELSE` | An else branch after a path that always exits the function, when removing the else preserves order and scope. |
 | `NESTED_TERNARY_OPERATOR` | A ternary inside the condition or either arm of another ternary. Applies to Java, C#, JavaScript, and TypeScript. |
+
+A nested ternary can receive a recommendation when a new choice selects
+among three distinct calls or supported JSX event handlers.
 
 ### Formatting
 

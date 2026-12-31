@@ -33,9 +33,11 @@ func collectJavaBranches(ctx context.Context, node transit.Node, source []byte, 
 		}
 		conditionSpan := javaBranchSpan(condition)
 		if scope.ternary.valid() {
-			evidence.nestedTernary(scope.ternaryCondition, conditionSpan, scope.ternary, span, scope.ternaryAlternative)
+			actions := transitTernaryActions(scope.ternaryNode, node, javaTernaryAction)
+			evidence.nestedTernary(scope.ternaryCondition, conditionSpan, scope.ternary, span, scope.ternaryAlternative, actions)
 		}
 		scope.ternary, scope.ternaryCondition, scope.ternaryAlternative = span, conditionSpan, javaBranchSpan(alternative)
+		scope.ternaryNode = node
 	}
 }
 
