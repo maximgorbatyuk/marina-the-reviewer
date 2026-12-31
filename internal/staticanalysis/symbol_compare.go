@@ -36,12 +36,14 @@ type functionRef struct {
 	blocked   bool
 	baseLine  int
 	enclosing int
+	context   string
 }
 
 type symbolMatchKey struct {
 	scope, pkg, owner, name, parent, signature, body string
 	line, column                                     int
 	closure                                          bool
+	context                                          string
 }
 
 type symbolKeyFunc func(functionRef) (symbolMatchKey, bool)
@@ -55,6 +57,7 @@ type symbolPairing struct {
 	used          []bool
 	matched       []*functionMetrics
 	uncertain     []bool
+	transferred   map[int]*functionMetrics
 }
 
 func pairFunctions(ctx context.Context, base, head []analyzedSource) (symbolPairing, error) {
@@ -74,9 +77,11 @@ func pairFunctions(ctx context.Context, base, head []analyzedSource) (symbolPair
 	pairs.match(ctx, packageSymbolSignature, true)
 	pairs.match(ctx, goPackageSymbolName, true)
 	pairs.matchGoClosureSites(ctx)
+	pairs.matchCallbackSites(ctx)
 	for _, key := range []symbolKeyFunc{pinnedRenamedBody, globalNamedBody, globalSymbolBody, transferredTypeMember} {
 		pairs.match(ctx, key, false)
 	}
+	pairs.matchJavaCallbackTransfers(ctx)
 	if err := ctx.Err(); err != nil {
 		return symbolPairing{}, err
 	}
@@ -125,7 +130,11 @@ func matchFunctions(ctx context.Context, base, head []analyzedSource) ([]functio
 			return nil, err
 		}
 		if ref.file.report {
-			match := functionMatch{file: ref.file.path, function: *ref.function, before: pairs.matched[i], ambiguous: ref.blocked || pairs.uncertain[i]}
+			before := pairs.matched[i]
+			if transfer := pairs.transferred[i]; transfer != nil {
+				before = transfer
+			}
+			match := functionMatch{file: ref.file.path, function: *ref.function, before: before, ambiguous: ref.blocked || pairs.uncertain[i]}
 			if !match.ambiguous && match.before != nil {
 				if priorPaths == nil {
 					priorPaths = make(map[*functionMetrics]string, len(pairs.before))
@@ -282,7 +291,8 @@ func appendSourceFunctionRefs(ctx context.Context, refs []functionRef, template 
 	if head && template.pairPath != "" && file.language != "" {
 		lineMap = symbolLineMap(ctx, file.hunks, file.language != Go)
 	}
-	trackEnclosing := file.language == Go || file.language == Java || file.language == CSharp
+	trackEnclosing := file.language == Go || file.language == Java || file.language == CSharp ||
+		file.language == JavaScript || file.language == TypeScript
 	var enclosing []int
 	for i := range file.metrics.functions {
 		if ctx.Err() != nil {
@@ -298,6 +308,13 @@ func appendSourceFunctionRefs(ctx context.Context, refs []functionRef, template 
 		if trackEnclosing {
 			enclosing, ref.enclosing = enclosingSymbols(refs, enclosing, ref.function.position)
 			enclosing = append(enclosing, len(refs))
+			if ref.enclosing >= 0 {
+				parent := refs[ref.enclosing]
+				ref.context = parent.context
+				if parent.function.callbackSite != "" {
+					ref.context += "/" + parent.function.callbackSite
+				}
+			}
 		}
 		refs = append(refs, ref)
 	}
@@ -385,7 +402,8 @@ func addSymbolMatchIndex(index map[symbolMatchKey]symbolMatchIndex, key symbolMa
 func pinnedSignature(ref functionRef) (symbolMatchKey, bool) {
 	f := ref.function
 	return symbolMatchKey{scope: ref.pairPath, pkg: ref.file.metrics.packageName, owner: f.owner,
-		name: f.name, parent: f.parent, signature: f.signature, closure: f.closure}, ref.pairPath != ""
+			name: f.name, parent: f.parent, signature: f.signature, closure: f.closure, context: ref.context},
+		ref.pairPath != "" && f.callbackSite == ""
 }
 
 func pinnedName(ref functionRef) (symbolMatchKey, bool) {
@@ -491,7 +509,8 @@ func unchangedSymbolPosition(ref functionRef) (symbolMatchKey, bool) {
 
 func globalSymbolBody(ref functionRef) (symbolMatchKey, bool) {
 	f := ref.function
-	return symbolMatchKey{owner: f.owner, signature: f.signature, body: f.fingerprint, closure: f.closure}, f.fingerprint != ""
+	return symbolMatchKey{owner: f.owner, signature: f.signature, body: f.fingerprint, closure: f.closure, context: ref.context},
+		f.fingerprint != "" && f.callbackSite == ""
 }
 
 func globalNamedBody(ref functionRef) (symbolMatchKey, bool) {
@@ -511,7 +530,7 @@ func transferredTypeMember(ref functionRef) (symbolMatchKey, bool) {
 func packageSymbolName(ref functionRef) (symbolMatchKey, bool) {
 	f := ref.function
 	return symbolMatchKey{scope: path.Dir(ref.file.path), pkg: ref.file.metrics.packageName,
-		owner: f.owner, name: f.name, parent: f.parent, closure: f.closure}, true
+		owner: f.owner, name: f.name, parent: f.parent, closure: f.closure, context: ref.context}, f.callbackSite == ""
 }
 
 func packageSymbolSignature(ref functionRef) (symbolMatchKey, bool) {

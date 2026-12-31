@@ -79,6 +79,87 @@ func TestStaticMatcherCopyFromEditedCallback(t *testing.T) {
 	}
 }
 
+func TestStaticMatcherJestFactoriesAndScenarios(t *testing.T) {
+	const base = `jest.mock("first", () => globalThis.a && globalThis.b && globalThis.c);
+jest.mock("second", () => globalThis.a && globalThis.b && globalThis.c);
+describe("feature", () => {
+    it("first case", () => globalThis.a && globalThis.b && globalThis.c);
+    it("second case", () => globalThis.a && globalThis.b && globalThis.c);
+});
+`
+	const head = `jest.mock("second", () => globalThis.a && globalThis.b && globalThis.c && globalThis.d);
+jest.mock("first", () => globalThis.a);
+describe("feature", () => {
+    it("second case", () => globalThis.a);
+    it("first case", () => globalThis.a && globalThis.b && globalThis.c && globalThis.d);
+});
+`
+	result := compareMatcherFixture(t, JavaScript, map[string]string{"feature.test.js": base}, map[string]string{"feature.test.js": head})
+	findings := matcherBooleanFindings(result)
+	if result.Status != Complete || len(findings) != 2 {
+		t.Fatalf("expected two attributable increases, got %s %+v", result.Status, findings)
+	}
+	for _, finding := range findings {
+		if finding.Base == nil || *finding.Base != 2 || finding.Head == nil || *finding.Head != 3 {
+			t.Fatalf("unexpected comparison: %+v", finding)
+		}
+	}
+}
+
+func TestStaticMatcherJavaOverloadBodyTransfer(t *testing.T) {
+	const base = `class Example {
+    int sanitize(String text) {
+        prepare(text);
+        return replaceMatches(text, (a, b, c, d) -> a && b && c);
+    }
+}
+`
+	const head = `class Example {
+    int sanitize(String text) {
+        return sanitize(text, 5);
+    }
+
+    int sanitize(String text, int size) {
+        prepare(text);
+        return replaceMatches(text, (a, b, c, d) -> a && b && c && size > 1);
+    }
+}
+`
+	result := compareMatcherFixture(t, Java, map[string]string{"Example.java": base}, map[string]string{"Example.java": head})
+	findings := matcherBooleanFindings(result)
+	if result.Status != Complete || len(findings) != 1 || findings[0].Base == nil || *findings[0].Base != 2 ||
+		findings[0].Head == nil || *findings[0].Head != 3 {
+		t.Fatalf("want the verified callback increase after transfer: %s %+v", result.Status, findings)
+	}
+	other := strings.Replace(head, "return sanitize(text, 5);", "return unrelated(text, 5);", 1)
+	result = compareMatcherFixture(t, Java, map[string]string{"Example.java": base}, map[string]string{"Example.java": other})
+	if result.Status != Partial || len(matcherBooleanFindings(result)) != 0 {
+		t.Fatalf("an unrelated wrapper cannot prove transfer: %s %+v", result.Status, result.Findings)
+	}
+}
+
+func TestStaticMatcherCompetingJestFactoriesRetainIndependentFinding(t *testing.T) {
+	const before = `jest.mock("repeat", () => globalThis.a);
+jest.mock("repeat", () => globalThis.b);
+function independent(a, b, c) { return a && b; }
+`
+	const after = `jest.mock("repeat", () => globalThis.b);
+jest.mock("repeat", () => globalThis.a && globalThis.b && globalThis.c);
+function independent(a, b, c) { return a && b && c; }
+`
+	result := compareMatcherFixture(t, JavaScript, map[string]string{"feature.test.js": before}, map[string]string{"feature.test.js": after})
+	findings := matcherBooleanFindings(result)
+	if result.Status != Partial || len(findings) != 1 || findings[0].Symbol != "independent" {
+		t.Fatalf("competing callback sites hid a proven function comparison: %s %+v", result.Status, findings)
+	}
+	for _, rule := range result.Coverage[0].Rules {
+		if rule.RuleID == MaxBooleanOperators && (rule.Status != "violation" || len(rule.Limitations) != 1 ||
+			rule.Limitations[0].Line != 2) {
+			t.Fatalf("missing callback limitation on a proven violation: %+v", rule)
+		}
+	}
+}
+
 func TestStaticMatcherLimitsConflictingCallbackPositions(t *testing.T) {
 	base := "function bind(a, b, c) {\n  send(() => a && b && c);\n  send(() => a);\n  send(() => b);\n}\n"
 	head := "function bind(a, b, c) {\n  emit(() => a);\n  emit(() => c);\n  emit(() => a && b && c);\n}\n"

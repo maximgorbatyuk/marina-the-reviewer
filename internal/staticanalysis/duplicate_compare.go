@@ -12,6 +12,7 @@ type duplicateComparison struct {
 	powers   []uint64
 	lineage  *duplicateLineage
 	limits   map[RuleID]string
+	details  map[RuleID][]RuleLimitation
 }
 
 func (sources typeSources) compareDuplicates(ctx context.Context, a languageAnalysis) {
@@ -19,16 +20,27 @@ func (sources typeSources) compareDuplicates(ctx context.Context, a languageAnal
 	indexed := indexDuplicateSources(ctx, a.language, sources.files, includeLiterals)
 	comparison := duplicateComparison{
 		analysis: a, files: indexed.files,
-		powers: duplicatePowers(), limits: map[RuleID]string{},
+		powers: duplicatePowers(), limits: map[RuleID]string{}, details: map[RuleID][]RuleLimitation{},
 	}
 	gaps := len(sources.gaps[review.Base])+len(sources.gaps[review.Head]) != 0
 	if gaps || indexed.incomplete {
-		comparison.limits[DuplicateMethods] = "duplicate_context_incomplete"
-		comparison.limits[DuplicateCodeBlocks] = "duplicate_context_incomplete"
+		reason := firstDuplicateReason(indexed.codeLimit, "duplicate_context_incomplete")
+		comparison.limits[DuplicateMethods] = reason
+		comparison.limits[DuplicateCodeBlocks] = reason
 	}
 	if gaps || indexed.literalMissing {
 		comparison.limits[DuplicateStringLiterals] = "duplicate_context_incomplete"
 	}
+	for rev, paths := range sources.gaps {
+		for _, path := range paths {
+			detail := duplicateSourceLimitation(path, review.Revision(rev), "duplicate_source_unavailable")
+			indexed.codeDetails = appendDuplicateLimitation(indexed.codeDetails, detail)
+			indexed.literalDetails = appendDuplicateLimitation(indexed.literalDetails, detail)
+		}
+	}
+	comparison.details[DuplicateMethods] = indexed.codeDetails
+	comparison.details[DuplicateCodeBlocks] = indexed.codeDetails
+	comparison.details[DuplicateStringLiterals] = indexed.literalDetails
 	comparison.lineage = pairDuplicateCallables(ctx, indexed.files, sources.changedBase, comparison.powers)
 	methodBodies := comparison.reportMethods(ctx)
 	comparison.reportBlocks(ctx, methodBodies)
@@ -102,6 +114,9 @@ func (c duplicateComparison) applyLimits() {
 				continue
 			}
 			result.limitRule(id, c.limits[id])
+			for _, detail := range c.details[id] {
+				result.limitRuleAt(id, detail)
+			}
 		}
 		a.results[path] = result
 	}

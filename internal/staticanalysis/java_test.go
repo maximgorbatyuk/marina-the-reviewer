@@ -256,12 +256,43 @@ func TestJavaLexicalTranslation(t *testing.T) {
 	}
 }
 
+func TestJavaUnicodeNullInLiterals(t *testing.T) {
+	const source = `class Example {
+    String a = "x\u0000y";
+    String b = "x\0y";
+    char c = '\u0000';
+    int method() { return 7; }
+}`
+	result := readJavaMetrics(t, source)
+	if len(result.duplicateLiterals) != 2 {
+		t.Fatalf("expected two strings, got %+v", result.duplicateLiterals)
+	}
+	for _, literal := range result.duplicateLiterals {
+		if literal.value != "x\x00y" {
+			t.Errorf("unexpected decoded value %q", literal.value)
+		}
+		raw := source[literal.span.start:literal.span.end]
+		if raw != `"x\u0000y"` && raw != `"x\0y"` {
+			t.Errorf("unexpected original range %q", raw)
+		}
+	}
+	for _, token := range result.duplicateTokens {
+		if token.spelling == "'\x00'" {
+			if raw := source[token.start:token.end]; raw != `'\u0000'` {
+				t.Errorf("unexpected original character range %q", raw)
+			}
+			return
+		}
+	}
+	t.Fatal("missing translated character token")
+}
+
 func TestStaticJavaCoverageLimits(t *testing.T) {
 	for _, tc := range []struct{ source, reason string }{
 		{"class Broken { void test() { int x = ; } }", "syntax_incomplete"},
 		{`class Broken { /* \u000 */ }`, "java_unicode_incomplete"},
 		{`class Broken { /* \uD800 */ }`, "java_unicode_incomplete"},
-		{`class Broken { /* \u0000 */ }`, "java_unicode_incomplete"},
+		{`class Broken { int \u0000 value; }`, "syntax_incomplete"},
 		{strings.Repeat("x", maxTreeSourceBytes+1), "structural_source_limit"},
 	} {
 		result, err := parseJavaMetrics(t.Context(), &review.SourceSnapshot{Path: "Broken.java", Content: tc.source}, ".java")

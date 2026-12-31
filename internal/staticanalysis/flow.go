@@ -220,7 +220,8 @@ func semanticBaseUncertain(id RuleID, reason string) bool {
 	}
 	if id == UnusedImport {
 		switch reason {
-		case "java_import_scope_unresolved", "csharp_import_scope_unresolved", "go_dot_import_unproven":
+		case "java_import_scope_unresolved", "java_wildcard_package_unresolved", "java_static_wildcard_members_unresolved",
+			"csharp_import_scope_unresolved", "go_dot_import_unproven":
 			return false
 		}
 	}

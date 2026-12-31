@@ -10,12 +10,12 @@ import (
 )
 
 type webTypeCollector struct {
-	ctx     context.Context
-	source  []byte
-	typed   bool
-	parts   []typePart
-	aliases map[string]string
-	blocks  map[string]int
+	ctx           context.Context
+	source        []byte
+	typed, module bool
+	parts         []typePart
+	aliases       map[string]string
+	blocks        map[string]int
 }
 
 type webTypePath struct {
@@ -133,12 +133,14 @@ func (m *webTypeCollector) scope(node transit.Node, path webTypePath) *webTypeSc
 			break
 		}
 		if child.Kind() == "import_statement" {
+			m.module = m.module || node.Kind() == "program"
 			m.imports(child, scope)
 			continue
 		}
 		export := child.Kind() == "export_statement"
 		defaultExport := export && webHasDirectChild(child, "default")
 		if export {
+			m.module = m.module || node.Kind() == "program"
 			if path.qualifier == "" {
 				m.recordExportClause(child)
 				if value, ok := child.ChildByFieldName("value"); defaultExport && ok {
@@ -186,6 +188,7 @@ func (m *webTypeCollector) scope(node transit.Node, path webTypePath) *webTypeSc
 				scope.values[local] = false
 			}
 			scope.bindings[local] = binding
+			m.aliases["local:"+target] = target
 			if export && path.qualifier == "" {
 				m.recordExport(local, target, defaultExport)
 			}

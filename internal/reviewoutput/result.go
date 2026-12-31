@@ -95,10 +95,11 @@ type FileCoverage struct {
 
 // RuleCoverage explains disabled, limited and completed checks.
 type RuleCoverage struct {
-	RuleID          staticanalysis.RuleID `json:"ruleId"`
-	Status          string                `json:"status"`
-	Reason          *string               `json:"reason"`
-	EvidenceLimited bool                  `json:"evidenceLimited"`
+	RuleID          staticanalysis.RuleID           `json:"ruleId"`
+	Status          string                          `json:"status"`
+	Reason          *string                         `json:"reason"`
+	EvidenceLimited bool                            `json:"evidenceLimited"`
+	Limitations     []staticanalysis.RuleLimitation `json:"limitations,omitempty"`
 }
 
 // AIMetadata records the execution independently from the overall review outcome.

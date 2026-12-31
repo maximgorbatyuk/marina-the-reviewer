@@ -26,6 +26,7 @@ type managedWalk struct {
 	noValueUse, implicitRead, isParameter, isLocal bool
 	boolean, addressSensitive, conditional         bool
 	branchContext                                  string
+	javaCaptureUncertain, javaScopeAfterIf         bool
 }
 
 func managedTypeBoundary(kind string) bool {
@@ -73,8 +74,15 @@ func (s *managedScanner[N]) walk(node N, parent string, scope *managedScope, own
 	if kind == "identifier" || kind == "type_identifier" {
 		name := s.identifier(node)
 		s.namesUsed[name] = true
+		if s.lang == Java {
+			if kind == "type_identifier" {
+				s.javaStaticUses[name] = true
+			} else if !options.noValueUse {
+				s.recordJavaStaticUse(scope, name, false)
+			}
+		}
 		if kind == "identifier" && !options.noValueUse {
-			if binding := scope.lookup(name); binding != nil {
+			if binding := s.readBinding(scope, name); binding != nil {
 				binding.read = true
 				binding.addressSensitive = binding.addressSensitive || options.addressSensitive
 			}
@@ -92,8 +100,14 @@ func (s *managedScanner[N]) enterNodeScope(
 	node N, kind, parent string, scope *managedScope, owner *managedCallable, options managedWalk,
 ) (*managedScope, *managedCallable, managedWalk) {
 	if managedTypeBoundary(kind) {
-		limitManagedCaptures(scope, owner)
-		owner, scope = nil, &managedScope{}
+		if s.lang == Java {
+			scope = s.enterJavaType(node, kind, scope, options.javaCaptureUncertain)
+			options.javaCaptureUncertain = false
+			owner = nil
+		} else {
+			limitManagedCaptures(scope, owner)
+			owner, scope = nil, &managedScope{}
+		}
 	}
 	if kind == "global_statement" && s.top != nil {
 		owner, scope = s.top, &s.topScope
@@ -124,6 +138,9 @@ func (s *managedScanner[N]) enterNodeScope(
 		}
 		scope = &managedScope{parent: scope, key: key}
 	}
+	if s.lang == Java && (kind == "switch_rule" || kind == "switch_block_statement_group") {
+		scope = s.javaSwitchPatternScope(node, scope, owner)
+	}
 	return scope, owner, options
 }
 
@@ -146,6 +163,14 @@ func (s *managedScanner[N]) recordNodeEvidence(
 	}
 	if kind == "assignment_expression" && owner != nil {
 		s.assignment(node, scope, owner, options.branchContext)
+	}
+	if s.lang == Java && kind == "assignment_expression" {
+		if left := s.syntax.field(node, "left"); s.syntax.kind(left) == "identifier" {
+			s.recordJavaStaticUse(scope, s.identifier(left), false)
+		}
+	}
+	if s.lang == Java && kind == "method_invocation" && s.syntax.kind(s.syntax.field(node, "object")) == "" {
+		s.recordJavaStaticUse(scope, s.identifier(s.syntax.field(node, "name")), true)
 	}
 	if kind == "binary_expression" && owner != nil {
 		s.booleanComparison(node, scope, owner)
@@ -179,6 +204,13 @@ func (s *managedScanner[N]) bindNode(
 	}
 	if slices.Contains([]string{"declaration_expression", "declaration_pattern", "type_pattern", "record_pattern",
 		"var_pattern", "recursive_pattern", "list_pattern", "instanceof_expression"}, kind) {
+		if s.lang == Java {
+			switch kind {
+			case "instanceof_expression", "type_pattern", "record_pattern":
+				s.noteJavaPattern(node, kind, owner)
+				return options
+			}
+		}
 		s.bindPattern(node, kind, name, scope, owner)
 		return options
 	}
@@ -281,10 +313,22 @@ func (s *managedScanner[N]) walkChildren(
 			continue
 		}
 		childOptions := s.childOptions(node, child, kind, branchSite, fields, scope, owner, options)
+		childScope := scope
+		if s.lang == Java {
+			childOptions.javaScopeAfterIf = sequence
+			if kind == "object_creation_expression" && childKind == "class_body" {
+				switch s.text(fields.typ) {
+				case "java.lang.Runnable", "java.lang.Object":
+				default:
+					childOptions.javaCaptureUncertain = true
+				}
+			}
+			childScope = s.javaPatternChildScope(node, child, kind, fields, scope, owner)
+		}
 		if sequence && flow.exit != managedContinues && owner != nil && childKind != "switch_label" {
 			owner.flow = append(owner.flow, managedPendingFact{UnreachableCode, s.syntax.span(child), scope.key + unreachableKey + s.fingerprint(child), "No execution path reaches this statement after the preceding exit"})
 		}
-		childExit := s.walk(child, kind, scope, owner, childOptions, depth+1)
+		childExit := s.walk(child, kind, childScope, owner, childOptions, depth+1)
 		if sequence && flow.exit == managedContinues && childExit != managedContinues {
 			flow.exit, unreachableKey = childExit, s.fingerprint(child)
 		}
@@ -421,6 +465,13 @@ func (s *managedScanner[N]) completeConditionalFlow(
 	node N, fields managedNodeFields[N], scope *managedScope, owner *managedCallable,
 	options managedWalk, flow managedChildExits) managedControl {
 	alternative, consequence, condition := fields.alternative, fields.consequence, fields.condition
+	if s.lang == Java && options.javaScopeAfterIf && owner != nil {
+		if flow.thenExit == managedContinues && flow.elseExit != managedContinues {
+			s.bindJavaPatterns(scope, owner, s.javaPatternsWhen(condition, true, 0))
+		} else if flow.elseExit == managedContinues && flow.thenExit != managedContinues {
+			s.bindJavaPatterns(scope, owner, s.javaPatternsWhen(condition, false, 0))
+		}
+	}
 	if owner != nil && s.syntax.kind(alternative) == "block" && s.syntax.kind(consequence) == "block" &&
 		(flow.thenExit == managedExitsFunction || flow.thenExit == managedThrows && !options.conditional) {
 		for child := range s.syntax.children(node) {
@@ -466,6 +517,14 @@ func (s *managedScanner[N]) skipValueUse(node, child N, kind string, name, typ N
 		return s.syntax.kind(child) == "identifier"
 	case "field_access":
 		return s.same(child, s.syntax.field(node, "field"))
+	case "method_reference":
+		for receiver := range s.syntax.named(node) {
+			if !javaComment(s.syntax.kind(receiver)) {
+				return !s.same(child, receiver)
+			}
+		}
+	case "type_pattern", "record_pattern_component":
+		return s.lang == Java && s.syntax.kind(child) == "identifier"
 	case "lambda_expression":
 		return s.syntax.kind(child) == "identifier" && s.same(child, s.syntax.field(node, "parameters"))
 	}

@@ -4,16 +4,19 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
 type duplicateSourceIndex struct {
-	files, literals [2][]*duplicateFile
-	incomplete      bool
-	literalMissing  bool
-	literalFallback bool
-	literalLimit    string
+	files, literals             [2][]*duplicateFile
+	incomplete                  bool
+	codeLimit                   string
+	literalMissing              bool
+	literalFallback             bool
+	literalLimit                string
+	codeDetails, literalDetails []RuleLimitation
 }
 
 type duplicateSourcePair struct {
@@ -60,7 +63,7 @@ func (index *duplicateSourceIndex) addUnique(ctx context.Context, language Langu
 
 func (index *duplicateSourceIndex) addRevision(ctx context.Context, language Language, revision review.Revision,
 	entries []analyzedSource, shared map[int]bool) int {
-	available := maxDuplicateTokens
+	available := maxDuplicateIndexBytes / 2
 	for i, source := range entries {
 		if ctx.Err() != nil {
 			return available
@@ -111,17 +114,31 @@ func (index *duplicateSourceIndex) add(ctx context.Context, revision review.Revi
 	index.literalLimit = firstDuplicateReason(index.literalLimit, metrics.duplicateLiteralReason)
 	if !metrics.complete {
 		index.incomplete, index.literalMissing = true, true
+		detail := duplicateSourceLimitation(source.path, revision, firstDuplicateReason(metrics.reason, "duplicate_source_unavailable"))
+		index.codeDetails = appendDuplicateLimitation(index.codeDetails, detail)
+		index.literalDetails = appendDuplicateLimitation(index.literalDetails, detail)
 		return 0
 	}
-	if !metrics.duplicateTokenLimited && len(metrics.duplicateTokens) <= remaining {
+	// The original lexemes stay in source metrics. Charge the compact per-token
+	// arrays and line offsets before allocating an additional index.
+	cost := 384 + 40*len(metrics.duplicateTokens) + 24*strings.Count(metrics.duplicateContent, "\n")
+	reason := "duplicate_token_ranges_invalid"
+	switch {
+	case metrics.duplicateTokenLimited:
+		reason = "duplicate_file_token_limit"
+	case cost > remaining:
+		reason = "duplicate_corpus_index_limit"
+	default:
 		if file := newDuplicateFile(ctx, source); file != nil {
 			file.indexDuplicateCallables(ctx)
 			index.files[revision][i] = file
 			index.setLiteralFile(revision, i, file)
-			return len(file.tokens)
+			return cost
 		}
 	}
 	index.incomplete = true
+	index.codeLimit = firstDuplicateReason(index.codeLimit, reason)
+	index.codeDetails = appendDuplicateLimitation(index.codeDetails, duplicateSourceLimitation(source.path, revision, reason))
 	if index.literals[revision] != nil && ctx.Err() == nil {
 		file := newDuplicatePositionFile(ctx, source)
 		file.literalOnly = metrics.duplicateTokenLimited || !validLiteralTokens(ctx, metrics)
@@ -130,6 +147,21 @@ func (index *duplicateSourceIndex) add(ctx context.Context, revision review.Revi
 		index.literalFallback = true
 	}
 	return 0
+}
+
+func duplicateSourceLimitation(path string, revision review.Revision, reason string) RuleLimitation {
+	label := "base"
+	if revision == review.Head {
+		label = "head"
+	}
+	return RuleLimitation{Reason: reason, Revision: label, Path: path}
+}
+
+func appendDuplicateLimitation(details []RuleLimitation, detail RuleLimitation) []RuleLimitation {
+	if len(details) >= maxRuleLimitations || slices.Contains(details, detail) {
+		return details
+	}
+	return append(details, detail)
 }
 
 func (index *duplicateSourceIndex) setLiteralFile(revision review.Revision, i int, file *duplicateFile) {
@@ -157,7 +189,13 @@ func (index *duplicateSourceIndex) addShared(
 		if ctx.Err() != nil {
 			return
 		}
+		oldDetails := len(index.codeDetails)
 		remaining -= index.add(ctx, review.Base, pair.base, sources[review.Base][pair.base], remaining)
+		if len(index.codeDetails) != oldDetails {
+			detail := index.codeDetails[oldDetails]
+			detail.Revision = "head"
+			index.codeDetails = appendDuplicateLimitation(index.codeDetails, detail)
+		}
 		base := index.files[review.Base][pair.base]
 		if base == nil && index.literals[review.Base] != nil {
 			base = index.literals[review.Base][pair.base]

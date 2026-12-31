@@ -10,7 +10,7 @@ import (
 	"github.com/xo/transit"
 )
 
-func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar *transit.Language, typed, commonJS bool) (sourceMetrics, error) {
+func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar *transit.Language, typed, commonJS bool, runtime jsxRuntime) (sourceMetrics, error) {
 	if source == nil {
 		return sourceMetrics{}, ctx.Err()
 	}
@@ -46,7 +46,8 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 	if !ambient && len(tokens) != 0 && root.EndByte() > root.StartByte() {
 		sites = append(sites, webBranchRegion(ctx, input, root, "", "", "program", "", &branchShapeBudget))
 	}
-	semantic := collectWebSemanticEvidence(ctx, input, root, &duplicates, &style)
+	callbacks := make(map[int]string)
+	semantic := collectWebSemanticEvidence(ctx, input, root, &duplicates, &style, callbacks, runtime)
 	if duplicates.jestProxyGlobals && styleTestPath(source.Path) {
 		proxies := webProxyMocks(ctx, root, input, tokens)
 		for i := range sites {
@@ -56,6 +57,7 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 		}
 	}
 	for i := range sites {
+		sites[i].callbackSite = callbacks[sites[i].start]
 		if evidence := semantic[sites[i].start]; evidence != nil {
 			sites[i].semantic = *evidence
 		}
@@ -68,6 +70,7 @@ func parseWebMetrics(ctx context.Context, source *review.SourceSnapshot, grammar
 		return sourceMetrics{}, err
 	}
 	result.types, result.typeAliases = types.parts, types.aliases
+	result.webModule = types.module
 	for declaration := range root.NamedChildren() {
 		if err := ctx.Err(); err != nil {
 			return sourceMetrics{}, err

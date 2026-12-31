@@ -55,23 +55,27 @@ type webSemanticCollector struct {
 	guardKeys    map[transit.Node]string
 	remaining    int
 	jsx          bool
+	jsxRuntime   jsxRuntime
 	jsxFactories []string
 	jsxNames     map[int]bool
 	module       bool
 	duplicates   *webDuplicateCollector
+	callbacks    map[int]string
 }
 
 const webFileEvidence = -1
 
-func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit.Node, duplicates *webDuplicateCollector, style *styleEvidence) map[int]*semanticEvidence {
+func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit.Node, duplicates *webDuplicateCollector, style *styleEvidence, callbacks map[int]string, runtime jsxRuntime) map[int]*semanticEvidence {
 	m := webSemanticCollector{
 		ctx: ctx, source: source, remaining: maxTreeNodes * 4,
 		boundaries: make(map[transit.Node]*webValueScope), declarations: make(map[transit.Node]bool),
 		evidence: make(map[int]*semanticEvidence), completions: make(map[transit.Node]webCompletion),
+		callbacks: callbacks, jsxRuntime: runtime,
 	}
 	if len(duplicates.requireSources) > 0 {
 		m.duplicates = duplicates
 	}
+	var pragmaRuntime jsxRuntime
 	for child := range root.NamedChildren() {
 		if !webTrivia(child.Kind()) {
 			break
@@ -82,14 +86,32 @@ func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit
 				if !m.consume() {
 					break
 				}
-				if word == "@jsx" && i+1 < len(words) {
+				if (word == "@jsx" || word == "@jsxFrag") && i+1 < len(words) {
 					name, _, _ := strings.Cut(words[i+1], ".")
 					if name != "" {
 						m.jsxFactories = append(m.jsxFactories, name)
 					}
 				}
+				if word == "@jsxRuntime" && i+1 < len(words) {
+					next := parseJSXRuntime(words[i+1])
+					if next == jsxUnknown || pragmaRuntime != jsxUnknown && pragmaRuntime != next {
+						pragmaRuntime = jsxConflicting
+					} else {
+						pragmaRuntime = next
+					}
+				}
 			}
 		}
+	}
+	if pragmaRuntime != jsxUnknown {
+		m.jsxRuntime = pragmaRuntime
+	}
+	if len(m.jsxFactories) != 0 {
+		if m.jsxRuntime == jsxAutomatic {
+			m.jsxRuntime = jsxConflicting
+		}
+	} else if m.jsxRuntime == jsxClassic {
+		m.jsxFactories = []string{"React"}
 	}
 	for child := range root.NamedChildren() {
 		if child.Kind() == "import_statement" || child.Kind() == "export_statement" {
@@ -120,6 +142,7 @@ func collectWebSemanticEvidence(ctx context.Context, source []byte, root transit
 		m.duplicates.loaderUnproved = true
 	}
 	m.evidence = make(map[int]*semanticEvidence)
+	clear(m.callbacks)
 	for _, rule := range []RuleID{UnreachableCode, SelfAssignment, UnusedVariable, UnusedImport, RedundantBooleanComparison, UnnecessaryElse} {
 		m.at(webFileEvidence).limitRule(rule, "web_semantic_budget")
 	}
@@ -432,8 +455,12 @@ func (m *webSemanticCollector) recordUnused() {
 			continue
 		}
 		evidence := m.at(binding.scope.callable)
-		if binding.scope.dynamic || binding.ambiguous || m.jsx && binding.implicitJSX {
+		if binding.scope.dynamic || binding.ambiguous {
 			evidence.limitRule(binding.rule, "web_binding_unproven")
+			continue
+		}
+		if m.jsx && binding.implicitJSX && (m.jsxRuntime == jsxUnknown || m.jsxRuntime == jsxConflicting) {
+			evidence.limitRule(binding.rule, "web_jsx_runtime_unproven")
 			continue
 		}
 		message := "The local binding has no reads in its scope"

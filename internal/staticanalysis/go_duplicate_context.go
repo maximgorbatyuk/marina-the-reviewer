@@ -176,8 +176,7 @@ func (lexical *goDuplicateLexicon) possibleMethod(file *duplicateFile, budget *d
 			continue
 		}
 		first, last := file.tokenSpan(method.duplicateBody)
-		tokens := file.tokens[first:last]
-		if duplicateNonempty(tokens, budget) && lexical.anyMatch(tokens, 0, 0, budget) {
+		if file.duplicateNonempty(first, last, budget) && lexical.anyMatch(file, first, last, 0, 0, budget) {
 			return true
 		}
 	}
@@ -188,7 +187,8 @@ func (lexical *goDuplicateLexicon) possibleBlock(file *duplicateFile, minimum in
 	if minimum <= 0 {
 		return true
 	}
-	for i, tok := range file.tokens {
+	for i := range file.tokenCount() {
+		tok := file.tokenLexeme(i)
 		if !budget.take() {
 			return true
 		}
@@ -197,7 +197,7 @@ func (lexical *goDuplicateLexicon) possibleBlock(file *duplicateFile, minimum in
 			break
 		}
 		through := file.significant[line+minimum-1]
-		if lexical.anyMatch(file.tokens[i:], through, minimum, budget) {
+		if lexical.anyMatch(file, i, file.tokenCount(), through, minimum, budget) {
 			return true
 		}
 	}
@@ -205,11 +205,10 @@ func (lexical *goDuplicateLexicon) possibleBlock(file *duplicateFile, minimum in
 }
 
 func (lexical *goDuplicateLexicon) anyMatch(
-	target []duplicateToken, through, minimum int, budget *duplicateBudget,
+	target *duplicateFile, first, last, through, minimum int, budget *duplicateBudget,
 ) bool {
-	for _, start := range lexical.starts[target[0].value] {
-		tokens := lexical.file.tokens[start:]
-		if lexical.matchesTokens(tokens, target, through, minimum, budget) {
+	for _, start := range lexical.starts[target.tokenLexeme(first).value] {
+		if lexical.matchesTokens(start, target, first, last, through, minimum, budget) {
 			return true
 		}
 	}
@@ -217,21 +216,23 @@ func (lexical *goDuplicateLexicon) anyMatch(
 }
 
 func (lexical *goDuplicateLexicon) matchesTokens(
-	prior, target []duplicateToken, through, minimum int, budget *duplicateBudget,
+	start int, target *duplicateFile, from, to, through, minimum int, budget *duplicateBudget,
 ) bool {
-	first, _ := slices.BinarySearch(lexical.file.significant, prior[0].line)
-	for i := range min(len(prior), len(target)) {
+	prior := lexical.file
+	first, _ := slices.BinarySearch(prior.significant, prior.tokenLexeme(start).line)
+	for i := range min(prior.tokenCount()-start, to-from) {
 		if !budget.take() {
 			return true
 		}
-		if prior[i].value != target[i].value {
+		a, b := prior.tokenLexeme(start+i), target.tokenLexeme(from+i)
+		if a.value != b.value {
 			return false
 		}
-		if minimum > 0 && target[i].lastLine >= through &&
-			minimum <= len(lexical.file.significant)-first &&
-			prior[i].lastLine >= lexical.file.significant[first+minimum-1] {
+		if minimum > 0 && b.lastLine >= through &&
+			minimum <= len(prior.significant)-first &&
+			a.lastLine >= prior.significant[first+minimum-1] {
 			return true
 		}
 	}
-	return minimum == 0 && len(prior) >= len(target)
+	return minimum == 0 && prior.tokenCount()-start >= to-from
 }

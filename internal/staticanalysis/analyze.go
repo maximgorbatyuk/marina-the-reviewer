@@ -73,10 +73,21 @@ type Finding struct {
 
 // RuleCoverage distinguishes a clear check from a rule that was disabled or limited.
 type RuleCoverage struct {
-	RuleID          RuleID `json:"ruleId"`
-	Status          string `json:"status"`
-	Reason          string `json:"reason,omitempty"`
-	EvidenceLimited bool   `json:"evidenceLimited,omitempty"`
+	RuleID          RuleID           `json:"ruleId"`
+	Status          string           `json:"status"`
+	Reason          string           `json:"reason,omitempty"`
+	EvidenceLimited bool             `json:"evidenceLimited,omitempty"`
+	Limitations     []RuleLimitation `json:"limitations,omitempty"`
+}
+
+// RuleLimitation locates a missing fact for an individual check.
+type RuleLimitation struct {
+	Reason     string `json:"reason"`
+	Revision   string `json:"revision,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Symbol     string `json:"symbol,omitempty"`
+	Line       int    `json:"line,omitempty"`
+	Dependency string `json:"dependency,omitempty"`
 }
 
 // FileCoverage records why a changed file could not be fully checked.
@@ -135,6 +146,7 @@ type Selection struct {
 	checked     int
 	context     *review.StaticContext
 	webCache    map[webSourceKey]sourceMetrics
+	webProjects [2]webProject
 	typeContext bool
 }
 
@@ -272,6 +284,7 @@ func (s *Selection) prepareSources(ctx context.Context, policy Policy, result *R
 	if err := s.prepareTypeContext(ctx, policy); err != nil {
 		return err
 	}
+	s.webProjects = pinnedWebProjects(ctx, s.snapshot, s.context, policy)
 	if s.context == nil {
 		return nil
 	}
@@ -411,10 +424,12 @@ func (file *FileCoverage) addStructuralRules(policy Policy, structure structural
 			reason = structure.fileReason
 		}
 		file.addRule(id, policy, violations[id], reason)
+		file.addRuleLimitations(structure.ruleLimitations[id])
 	}
 	addFileRules := func(ids []RuleID) {
 		for _, id := range ids {
 			file.addRule(id, policy, violations[id], cmp.Or(structure.fileReason, structure.ruleReasons[id]))
+			file.addRuleLimitations(structure.ruleLimitations[id])
 		}
 	}
 	addFileRules(typeRuleIDs())
@@ -428,9 +443,17 @@ func (file *FileCoverage) addStructuralRules(policy Policy, structure structural
 			reason = structure.fileReason
 		}
 		file.addRule(id, policy, violations[id], cmp.Or(reason, structure.ruleReasons[id]))
+		file.addRuleLimitations(structure.ruleLimitations[id])
 	}
 	addFileRules(duplicateRuleIDs())
 	addFileRules(styleRuleIDs())
+}
+
+func (file *FileCoverage) addRuleLimitations(details []RuleLimitation) {
+	rule := &file.Rules[len(file.Rules)-1]
+	if rule.Reason != "" {
+		rule.Limitations = details
+	}
 }
 
 func (file *FileCoverage) notApplicable(id RuleID) {

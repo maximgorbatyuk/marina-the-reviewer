@@ -17,6 +17,7 @@ type sourceMetrics struct {
 	reason                 string
 	types                  []typePart
 	typeAliases            map[string]string
+	webModule              bool
 	semanticIssues         []semanticIssue
 	semanticReasons        map[RuleID]string
 	goNames                map[string]bool
@@ -44,6 +45,7 @@ type goFunctionEvidence struct {
 type functionMetrics struct {
 	goFunctionEvidence
 	owner, name, signature, fingerprint, parent string
+	callbackSite                                string
 	closure                                     bool
 	position                                    Range
 	values                                      map[RuleID]int
@@ -61,6 +63,9 @@ type functionMetrics struct {
 	callChainRange                              Range
 	javaMvcChains                               []javaMvcEvidence
 	javaSharedCalls                             javaSharedCalls
+	javaLambdaTarget                            string
+	javaCallbackSite                            string
+	javaForwardArity                            int
 }
 
 type booleanParameterReference struct {
@@ -76,11 +81,25 @@ func (f functionMetrics) limitation(id RuleID) string {
 }
 
 type structuralFileResult struct {
-	findings     []Finding
-	fileReason   string
-	symbolReason string
-	ruleReasons  map[RuleID]string
-	textMoves    []textMove
+	findings        []Finding
+	fileReason      string
+	symbolReason    string
+	ruleReasons     map[RuleID]string
+	ruleLimitations map[RuleID][]RuleLimitation
+	textMoves       []textMove
+}
+
+const maxRuleLimitations = 32
+
+func (result *structuralFileResult) limitRuleAt(id RuleID, detail RuleLimitation) {
+	result.limitRule(id, detail.Reason)
+	if result.ruleLimitations == nil {
+		result.ruleLimitations = map[RuleID][]RuleLimitation{}
+	}
+	details := result.ruleLimitations[id]
+	if len(details) < maxRuleLimitations && !slices.Contains(details, detail) {
+		result.ruleLimitations[id] = append(details, detail)
+	}
 }
 
 func (result *structuralFileResult) limitRule(id RuleID, reason string) {
@@ -282,7 +301,8 @@ func (a languageAnalysis) parseHeadSource(ctx context.Context, file *review.File
 
 func (a languageAnalysis) sameSourceEvidence(file *review.FileSnapshot) bool {
 	// Go bindings can change with other files in the package.
-	if a.language == Go || file.Base == nil {
+	if a.language == Go || file.Base == nil ||
+		(a.language == JavaScript || a.language == TypeScript) && a.policy.Rule(a.language, UnusedImport).Enabled {
 		return false
 	}
 	return file.Base.Path == file.Head.Path && file.Base.Content == file.Head.Content
@@ -389,7 +409,7 @@ func (a languageAnalysis) compareFunctionEvidence(ctx context.Context, ids []Rul
 		}
 		result := results[match.file]
 		if match.ambiguous {
-			result.symbolReason = string(language) + "_symbol_comparison_limited"
+			result.limitAmbiguousFunction(policy, language, ids, match)
 			results[match.file] = result
 			continue
 		}
@@ -406,6 +426,40 @@ func (a languageAnalysis) compareFunctionEvidence(ctx context.Context, ids []Rul
 	}
 }
 
+func (result *structuralFileResult) limitAmbiguousFunction(policy Policy, language Language, ids []RuleID, match functionMatch) {
+	function := match.function
+	detail := RuleLimitation{
+		Reason:   string(language) + "_symbol_comparison_limited",
+		Revision: "head", Path: match.file, Symbol: function.name, Line: function.position.StartLine,
+	}
+	for _, id := range ids {
+		setting := policy.Rule(language, id)
+		if id == MaxFileLines || !setting.Enabled {
+			continue
+		}
+		value, available := function.values[id]
+		if id == MaxBooleanParameters {
+			value += function.booleanUnknown
+		}
+		if !available || value > setting.Threshold {
+			result.limitRuleAt(id, detail)
+		}
+	}
+	for _, id := range branchRuleIDs() {
+		if policy.Rule(language, id).Enabled && applicableBranchRule(language, id) &&
+			(function.limitation(id) != "" || id == DuplicateSwitchCases && len(function.limitedSwitches) != 0 ||
+				slices.ContainsFunc(function.branchIssues, func(issue branchIssue) bool { return issue.rule == id })) {
+			result.limitRuleAt(id, detail)
+		}
+	}
+	for _, id := range semanticRuleIDs() {
+		if semanticScope(id, false) && semanticApplicable(language, id) && policy.Rule(language, id).Enabled &&
+			(function.limitation(id) != "" || slices.ContainsFunc(function.semanticIssues, func(issue semanticIssue) bool { return issue.rule == id })) {
+			result.limitRuleAt(id, detail)
+		}
+	}
+}
+
 func (result *structuralFileResult) compareFunctionMetrics(
 	policy Policy, language Language, ids []RuleID, match functionMatch,
 ) {
@@ -414,11 +468,11 @@ func (result *structuralFileResult) compareFunctionMetrics(
 		if id == MaxFileLines || !rule.Enabled {
 			continue
 		}
-		value, measured := result.measureHeadFunction(id, rule, &match.function, language)
+		value, measured := result.measureHeadFunction(id, rule, &match.function, language, match.file)
 		if !measured {
 			continue
 		}
-		previous, comparableBase := result.measureBaseFunction(id, rule, match.before, language, value)
+		previous, comparableBase := result.measureBaseFunction(id, rule, match.before, language, value, match.beforePath)
 		if !comparableBase {
 			continue
 		}
@@ -439,12 +493,15 @@ func (result *structuralFileResult) compareFunctionMetrics(
 }
 
 func (result *structuralFileResult) measureHeadFunction(
-	id RuleID, rule RuleSettings, function *functionMetrics, language Language,
+	id RuleID, rule RuleSettings, function *functionMetrics, language Language, path string,
 ) (int, bool) {
 	value, measured := function.values[id]
 	if id == MaxBooleanParameters && measured && function.booleanUnknown > 0 {
 		if value+function.booleanUnknown > rule.Threshold {
-			result.limitRule(id, booleanParameterLimitation(function, false))
+			result.limitRuleAt(id, RuleLimitation{
+				Reason: booleanParameterLimitation(function, false), Revision: "head", Path: path,
+				Symbol: function.name, Line: function.position.StartLine, Dependency: coverageDependencyName(function.javaLambdaTarget),
+			})
 		}
 		if value <= rule.Threshold {
 			return 0, false
@@ -462,14 +519,17 @@ func (result *structuralFileResult) measureHeadFunction(
 }
 
 func (result *structuralFileResult) measureBaseFunction(
-	id RuleID, rule RuleSettings, before *functionMetrics, language Language, value int,
+	id RuleID, rule RuleSettings, before *functionMetrics, language Language, value int, path string,
 ) (*int, bool) {
 	var previous *int
 	if before != nil {
 		old, measured := before.values[id]
 		if id == MaxBooleanParameters && before.booleanUnknown > 0 {
 			if value > rule.Threshold && value > old {
-				result.limitRule(id, booleanParameterLimitation(before, true))
+				result.limitRuleAt(id, RuleLimitation{
+					Reason: booleanParameterLimitation(before, true), Revision: "base", Path: path,
+					Symbol: before.name, Line: before.position.StartLine, Dependency: coverageDependencyName(before.javaLambdaTarget),
+				})
 			}
 			if value <= old+before.booleanUnknown {
 				return nil, false

@@ -152,6 +152,41 @@ fetch operations. For more on the AI source-selection stage, see
 [Go analysis](go-analysis.md), [Go Git diff to AI input](go-diff-to-ai.md), and
 [Java Git diff to AI input](java-diff-to-ai.md).
 
+### Java and web evidence
+
+Java type checks use pinned declarations and a catalog of stable platform
+types. They resolve local and nested declarations before the implicit
+`java.lang` import. A named import identifies a candidate. Resolving a
+third-party Java type still requires its declaration in the available context.
+The boolean parameter rule counts primitive `boolean` parameters. It can
+resolve an inferred lambda parameter through a single applicable method
+declaration, a cast, or a typed binding with a proven functional interface.
+Unknown overloads and inherited contracts can limit that comparison.
+
+JavaScript and TypeScript match callbacks by their proven enclosing symbol and
+call site. For recognized test calls, the argument role and decoded scenario
+or module name distinguish callbacks with identical bodies. Java can follow a
+callback into an overload when a forwarding declaration, a corresponding
+unchanged body line and a unique callback site establish the transfer.
+
+TypeScript can use pinned `baseUrl` and `paths` mappings and concrete named
+exports. A pinned package manifest can identify a declaration file in a
+repository that supplies its dependency declarations and allows vendor source
+analysis. Version-dependent type mappings, conflicting candidates and missing
+exports require more evidence. Library names are checked after local and
+project declarations. No dependency installation or project build is needed.
+
+JSX import checks read the relevant pinned TypeScript or Babel settings and
+honor JSX pragmas and explicit binding reads. They can read literal Babel
+configurations and declarative CRACO Babel options. A separate Jest transform
+can change the test profile. Computed or conflicting profiles can leave the
+rule limited. The CLI never executes configuration files.
+
+When a type metric has a verified Head lower bound and a known Base, the rule
+can report a confirmed increase above the threshold. A lower-bound finding
+describes the bound in its message and omits the exact Head value and delta.
+Coverage retains the missing evidence.
+
 ### Go package evidence
 
 The Go checks build separate views of Base and Head from pinned sources.
@@ -353,7 +388,13 @@ fragments. The string-literal rule compares decoded values where the parser can
 establish them.
 
 Duplicate checks can reuse the token index for unchanged sources shared by Base
-and Head. They bound the number of indexed tokens and candidate comparisons.
+and Head. A compact index keeps line and hash data. The analyzer reads token
+spellings from the pinned source when it verifies a candidate. The Base block
+scan retains candidate keys required by the Head matches. Coverage distinguishes
+the corpus index budget, per-file token limits, source failures and comparison
+limits. The string-literal rule can retain evidence when code matching is
+limited. Java string comparisons use the decoded value and keep the physical
+range in the original source.
 When an unchanged Go context file fails to parse, a bounded lexical scan can
 rule out a match for individual duplicate rules and Head files. It checks for
 possible token sequences or decoded strings. A reported match still requires

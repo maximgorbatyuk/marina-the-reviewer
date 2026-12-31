@@ -43,7 +43,7 @@ func (s Selection) analyzeTypes(ctx context.Context, a languageAnalysis) error {
 		byRevision.compareDuplicates(ctx, a)
 	}
 	if typeSourcesEnabled(a.policy, a.language) {
-		sources.compareTypes(ctx, a, s.goModules)
+		sources.compareTypes(ctx, a, s.goModules, s.webProjects)
 	}
 	return ctx.Err()
 }
@@ -145,11 +145,15 @@ func (sources *typeSources) addMetadata(language Language, extra *review.StaticC
 	}
 }
 
-func (sources typeSources) compareTypes(ctx context.Context, a languageAnalysis, modules [2]goModuleIndex) {
+func (sources typeSources) compareTypes(ctx context.Context, a languageAnalysis, modules [2]goModuleIndex, webProjects [2]webProject) {
 	language, policy := a.language, a.policy
 	var indexes [2]typeSourceIndex
 	for rev, files := range sources.files {
 		index := indexTypes(ctx, language, files, sources.markers[rev], sources.gaps[rev])
+		if language == TypeScript || language == JavaScript {
+			index.webProject = webProjects[rev]
+			index.indexWebGlobals()
+		}
 		if language == Go {
 			index.goModuleRoots = modules[rev]
 			index.goModules = modules[rev].externalEvidence()
@@ -158,6 +162,10 @@ func (sources typeSources) compareTypes(ctx context.Context, a languageAnalysis,
 		indexes[rev] = index
 	}
 	base, head := indexes[review.Base], indexes[review.Head]
+	if language == Java && policy.Rule(language, MaxBooleanParameters).Enabled {
+		base.resolveJavaLambdaTypes(ctx, a.before)
+		head.resolveJavaLambdaTypes(ctx, a.after)
+	}
 	if policy.Rule(language, MaxBooleanParameters).Enabled &&
 		(language == CSharp || language == TypeScript || language == Rust) {
 		base.resolveBooleanReferences(ctx, a.before)
