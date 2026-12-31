@@ -72,7 +72,8 @@ func classifyJavaSharedCalls(ctx context.Context, finding *Finding, group *dupli
 	}
 	start, end := occurrence.file.tokenSpan(span)
 	var tokens strings.Builder
-	for _, token := range occurrence.file.tokens[start:end] {
+	for i := start; i < end; i++ {
+		token := occurrence.file.tokenLexeme(i)
 		if ctx.Err() != nil {
 			return
 		}
@@ -102,7 +103,7 @@ func javaDuplicateCallPrefix(rule RuleID, occurrence duplicateOccurrence) (*func
 		}
 		return function, branchSpan{}
 	}
-	start, end := occurrence.file.tokens[occurrence.start].start, occurrence.file.tokens[occurrence.end-1].end
+	start, end := occurrence.file.tokenLexeme(occurrence.start).start, occurrence.file.tokenLexeme(occurrence.end-1).end
 	if start != repeated.prefix.start || end > repeated.prefix.end {
 		return function, branchSpan{}
 	}

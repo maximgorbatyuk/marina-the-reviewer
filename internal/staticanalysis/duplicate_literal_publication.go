@@ -263,7 +263,7 @@ func reportLiteralGroup(
 		path := occurrence.file.source.path
 		result := results[path]
 		if lineage.unverifiable(occurrence) {
-			result.limitRule(id, "duplicate_base_comparison_limited")
+			result.limitRuleAt(id, occurrence.comparisonLimitation())
 			results[path] = result
 			continue
 		}

@@ -111,7 +111,8 @@ func TestStaticCatalogPolicyAndCoverage(t *testing.T) {
 			} else {
 				applicable++
 			}
-			if got := byID[id]; got != want {
+			if got := byID[id]; got.RuleID != want.RuleID || got.Status != want.Status ||
+				got.Reason != want.Reason || got.EvidenceLimited || len(got.Limitations) != 0 {
 				t.Errorf("%s/%s coverage = %+v, want %+v", file.language, id, got, want)
 			}
 			if slices.Contains(checks, id) != (want.Status == "disabled") {

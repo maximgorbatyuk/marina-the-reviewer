@@ -3,6 +3,7 @@ package staticanalysis
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -10,8 +11,9 @@ import (
 const unresolvedReference = "referenced_type_unresolved"
 
 type typeMeasures struct {
-	values map[RuleID]int
-	limits map[RuleID]string
+	values  map[RuleID]int
+	limits  map[RuleID]string
+	details map[RuleID][]RuleLimitation
 }
 
 type typeReferences struct {
@@ -19,6 +21,7 @@ type typeReferences struct {
 	index                    *typeSourceIndex
 	dependencies, references map[typeIdentity]bool
 	reasons                  map[RuleID]string
+	details                  map[RuleID][]RuleLimitation
 }
 
 func (index typeSourceIndex) measurements(ctx context.Context, identity typeIdentity,
@@ -28,12 +31,13 @@ func (index typeSourceIndex) measurements(ctx context.Context, identity typeIden
 	refs := typeReferences{
 		owner: identity, index: &index, reasons: reasons,
 		dependencies: map[typeIdentity]bool{}, references: map[typeIdentity]bool{},
+		details: map[RuleID][]RuleLimitation{},
 	}
 	if reason := group.declarationLimit(identity); reason != "" {
 		for _, id := range typeRuleIDs() {
 			reasons[id] = reason
 		}
-		return typeMeasures{values, reasons}
+		return typeMeasures{values: values, limits: reasons}
 	}
 	for _, location := range group.parts {
 		if ctx.Err() != nil {
@@ -51,7 +55,7 @@ func (index typeSourceIndex) measurements(ctx context.Context, identity typeIden
 	values[MaxMethodsPerType] = len(methods)
 	values[MaxDependenciesPerType], values[MaxReferencedTypes] = len(refs.dependencies), len(refs.references)
 	refs.applyContextLimits(group)
-	return typeMeasures{values, reasons}
+	return typeMeasures{values: values, limits: reasons, details: refs.details}
 }
 
 func (group *indexedType) declarationLimit(identity typeIdentity) string {
@@ -128,6 +132,47 @@ func (refs typeReferences) unresolved(id RuleID, source analyzedSource, name str
 		reason = refs.index.unresolvedGoReference(source, name)
 	}
 	refs.reasons[id] = preferredLimitation(refs.reasons[id], reason)
+	detail := RuleLimitation{Reason: reason, Path: source.path, Symbol: refs.owner.name}
+	switch refs.index.language {
+	case Java:
+		first, rest, qualified := strings.Cut(name, ".")
+		if imported := source.metrics.typeAliases[first]; imported != "" {
+			name = imported
+			if qualified {
+				name += "." + rest
+			}
+			detail.Reason = "java_classpath_declaration_unavailable"
+		}
+	case TypeScript:
+		if module, exported, imported := strings.Cut(name, "#"); imported {
+			target, found := refs.index.resolveWebModule(source, module)
+			switch {
+			case !found:
+				detail.Reason = "web_dependency_declaration_unavailable"
+			case target.metrics.typeAliases["export:"+exported] == "":
+				detail.Reason = "web_named_export_unverified"
+			}
+		}
+	}
+	detail.Dependency = coverageDependencyName(name)
+	details := refs.details[id]
+	if len(details) < maxRuleLimitations && !slices.Contains(details, detail) {
+		refs.details[id] = append(details, detail)
+	}
+}
+
+func coverageDependencyName(name string) string {
+	if len(name) > 256 || strings.ContainsFunc(name, func(c rune) bool {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+			return false
+		default:
+			return !strings.ContainsRune("./@_-$#", c)
+		}
+	}) {
+		return ""
+	}
+	return name
 }
 
 func (index typeSourceIndex) compare(ctx context.Context, base typeSourceIndex, policy Policy, results map[string]structuralFileResult) {
@@ -190,8 +235,9 @@ func (index typeSourceIndex) compareType(ctx context.Context, base typeSourceInd
 		reason := preferredLimitation(current.limits[id], old.limits[id])
 		if reason != "" {
 			limitTypeParts(results, group, id, reason)
-			// External Head references give a lower bound. Growth still needs a known Base.
-			if !evidenceLimited(reason) || old.limits[id] != "" {
+			recordTypeLimitations(results, group, id, old.details[id], current.details[id])
+			// Known identities give a lower bound. Growth still needs a known Base.
+			if old.limits[id] != "" || !evidenceLimited(reason) && !isReferenceLowerBound(index.language, reason) {
 				continue
 			}
 		}
@@ -200,9 +246,36 @@ func (index typeSourceIndex) compareType(ctx context.Context, base typeSourceInd
 			continue
 		}
 		finding.DeclaringType = identity.name
+		if isReferenceLowerBound(index.language, reason) {
+			finding.Message = fmt.Sprintf("At least %d distinct types are verified, exceeding the configured maximum of %d",
+				current.values[id], setting.Threshold)
+			finding.Head, finding.Delta = nil, nil
+		}
 		result := results[anchor.file]
 		result.addTypeFinding(finding, group, anchor)
 		results[anchor.file] = result
+	}
+}
+
+func isReferenceLowerBound(language Language, reason string) bool {
+	return reason == unresolvedReference && (language == Java || language == TypeScript)
+}
+
+func recordTypeLimitations(results map[string]structuralFileResult, group *indexedType,
+	id RuleID, base, head []RuleLimitation,
+) {
+	for _, part := range group.parts {
+		if !part.report {
+			continue
+		}
+		result := results[part.file]
+		for i, details := range [2][]RuleLimitation{head, base} {
+			for _, detail := range details {
+				detail.Revision = [2]string{"head", "base"}[i]
+				result.limitRuleAt(id, detail)
+			}
+		}
+		results[part.file] = result
 	}
 }
 

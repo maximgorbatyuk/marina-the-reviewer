@@ -2159,6 +2159,36 @@
                         "evidenceLimited": {
                           "type": "boolean"
                         },
+                        "limitations": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "dependency": {
+                                "type": "string"
+                              },
+                              "line": {
+                                "type": "integer"
+                              },
+                              "path": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string"
+                              },
+                              "revision": {
+                                "type": "string"
+                              },
+                              "symbol": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "reason"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "reason": {
                           "anyOf": [
                             {

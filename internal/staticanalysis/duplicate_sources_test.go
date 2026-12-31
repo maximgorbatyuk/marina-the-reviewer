@@ -9,11 +9,13 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
+const formerDuplicateTokenBudget = 1 << 19
+
 func TestDuplicateSourcesShareExactUnchangedIndexes(t *testing.T) {
 	before := duplicateIndexFixtureMetrics()
 	after := before
 	after.duplicateTokens = slices.Clone(before.duplicateTokens)
-	const files = 1 + maxDuplicateTokens/maxDuplicateTokensPerFile
+	const files = 1 + formerDuplicateTokenBudget/maxDuplicateTokensPerFile
 	var sources [2][]analyzedSource
 	for i := range files {
 		path := fmt.Sprintf("source%d.go", i)
@@ -29,9 +31,68 @@ func TestDuplicateSourcesShareExactUnchangedIndexes(t *testing.T) {
 	}
 	for i, base := range index.files[review.Base] {
 		head := index.files[review.Head][i]
-		if base == head || &base.tokens[0] != &head.tokens[0] || head.source.predecessor != base.source.path {
+		if base == head || &base.prefix[0] != &head.prefix[0] || head.source.predecessor != base.source.path {
 			t.Fatal("shared indexes should preserve separate revision metadata and a single token backing slice")
 		}
+	}
+}
+
+func TestDuplicateSourcesIndexPastFormerCorpusCutoff(t *testing.T) {
+	metrics := duplicateIndexFixtureMetrics()
+	const files = 1 + 2*formerDuplicateTokenBudget/maxDuplicateTokensPerFile
+	var sources [2][]analyzedSource
+	for i := range files {
+		path := fmt.Sprintf("source%02d.java", i)
+		sources[review.Base] = append(sources[review.Base], analyzedSource{path: path, language: Java, metrics: metrics})
+		sources[review.Head] = append(sources[review.Head], analyzedSource{
+			path: path, predecessor: path, language: Java, metrics: metrics,
+		})
+	}
+	const contextPath, copyPath = "zz_original.java", "Copy.java"
+	contextFile := analyzedSource{
+		path: contextPath, predecessor: contextPath, language: Java,
+		metrics: readJavaMetrics(t, "class Original { int original() { return 317; } }\n"),
+	}
+	sources[review.Base] = append(sources[review.Base], contextFile)
+	sources[review.Head] = append(sources[review.Head], contextFile, analyzedSource{
+		path: copyPath, report: true, language: Java,
+		metrics: readJavaMetrics(t, "class Copy { int copy() { return 317; } }\n"),
+	})
+	results := map[string]structuralFileResult{copyPath: {}}
+	typeSources{files: sources}.compareDuplicates(t.Context(), languageAnalysis{
+		language: Java, policy: DefaultPolicy(), results: results,
+	})
+	result := results[copyPath]
+	if result.ruleReasons[DuplicateMethods] != "" || len(result.findings) != 1 ||
+		result.findings[0].RuleID != DuplicateMethods || len(result.findings[0].Related) != 1 ||
+		result.findings[0].Related[0].Path != contextPath {
+		t.Fatalf("lost the match after %d context tokens: %+v", files*maxDuplicateTokensPerFile, result)
+	}
+}
+
+func TestDuplicateSourceLimitsIdentifyTheMissingEvidence(t *testing.T) {
+	for _, test := range []struct {
+		name, reason string
+		metrics      sourceMetrics
+		budget       int
+	}{
+		{"corpus", "duplicate_corpus_index_limit", duplicateIndexFixtureMetrics(), 0},
+		{"file", "duplicate_file_token_limit", sourceMetrics{complete: true, duplicateTokenLimited: true}, maxDuplicateIndexBytes},
+		{"parse", "syntax_incomplete", sourceMetrics{reason: "syntax_incomplete"}, maxDuplicateIndexBytes},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := analyzedSource{path: "Source.java", language: Java, metrics: test.metrics}
+			sources := [2][]analyzedSource{nil, {source}}
+			index := newDuplicateSourceIndex(sources, true)
+			index.add(t.Context(), review.Head, 0, source, test.budget)
+			expected := RuleLimitation{Reason: test.reason, Revision: "head", Path: source.path}
+			if !index.incomplete || !slices.Contains(index.codeDetails, expected) {
+				t.Fatalf("expected %+v, got %+v", expected, index.codeDetails)
+			}
+			if index.literalMissing != (test.name == "parse") {
+				t.Fatalf("incorrect literal coverage for %s", test.name)
+			}
+		})
 	}
 }
 
@@ -55,7 +116,7 @@ func TestDuplicateLiteralEvidenceSurvivesTokenBudget(t *testing.T) {
 		{duplicateLiteralBudgetSource(t, path, after, true)},
 	}
 	index := newDuplicateSourceIndex(sources, true)
-	index.add(t.Context(), review.Base, 0, sources[review.Base][0], maxDuplicateTokens)
+	index.add(t.Context(), review.Base, 0, sources[review.Base][0], maxDuplicateIndexBytes)
 	index.add(t.Context(), review.Head, 0, sources[review.Head][0], 0)
 	if !index.incomplete || !index.literalFallback || index.literalMissing {
 		t.Fatal("the token allocation should limit code matches while retaining literal evidence")

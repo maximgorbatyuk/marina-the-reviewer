@@ -48,6 +48,8 @@ func (m *webSemanticCollector) visit(node, parent transit.Node, scope *webValueS
 		return
 	case "assignment_expression":
 		m.selfAssignment(node, scope, visit.context)
+	case "call_expression":
+		m.recordTestCallback(node, scope)
 	case "jsx_opening_element", "jsx_self_closing_element", "jsx_fragment":
 		m.noteJSXStyleName(node, scope)
 		for _, factory := range m.jsxFactories {

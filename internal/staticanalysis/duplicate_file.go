@@ -25,7 +25,7 @@ func newDuplicatePositionFile(ctx context.Context, source analyzedSource) *dupli
 func newDuplicateFile(ctx context.Context, source analyzedSource) *duplicateFile {
 	file := newDuplicatePositionFile(ctx, source)
 	tokens := source.metrics.duplicateTokens
-	file.tokens = make([]duplicateToken, 0, len(tokens))
+	file.tokenLines = make([]duplicateTokenLines, 0, len(tokens))
 	file.prefix = make([]uint64, 1, len(tokens)+1)
 	line, nextSignificant, previousEnd := 0, 0, 0
 	for _, raw := range tokens {
@@ -57,9 +57,12 @@ func (file *duplicateFile) normalizeToken(raw metricToken, line int) duplicateTo
 }
 
 func (file *duplicateFile) addNormalizedToken(token duplicateToken, nextSignificant int) int {
-	file.tokens = append(file.tokens, token)
+	file.tokenLines = append(file.tokenLines, duplicateTokenLines{uint32(token.line), uint32(token.lastLine)})
 	if duplicateStatementEnd(token) {
-		file.statementEnds = append(file.statementEnds, len(file.tokens))
+		file.statementEnds = append(file.statementEnds, len(file.tokenLines))
+	}
+	if duplicateStatementEnd(token) || token.value == "{" {
+		file.blockStarts = append(file.blockStarts, len(file.tokenLines))
 	}
 	hash := duplicateHash(token.value, token.endStatement)
 	file.prefix = append(file.prefix, file.prefix[len(file.prefix)-1]*duplicateHashFactor+hash)
@@ -127,10 +130,12 @@ func (file *duplicateFile) position(span branchSpan) Range {
 }
 
 func (file *duplicateFile) tokenLexeme(i int) duplicateToken {
-	if file.tokens != nil {
-		return file.tokens[i]
+	token := file.rawTokenLexeme(file.source.metrics.duplicateTokens[i])
+	if file.tokenLines != nil {
+		lines := file.tokenLines[i]
+		token.line, token.lastLine = int(lines.first), int(lines.last)
 	}
-	return file.rawTokenLexeme(file.source.metrics.duplicateTokens[i])
+	return token
 }
 
 func (file *duplicateFile) rawTokenLexeme(token metricToken) duplicateToken {

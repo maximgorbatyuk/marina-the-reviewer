@@ -142,7 +142,9 @@ class Unproved {
 			}
 			for _, file := range result.Coverage {
 				for _, rule := range file.Rules {
-					if _, expected := want[rule.RuleID]; expected && rule.Status == "limited" && rule.Reason != "" {
+					if test.language == Java && rule.RuleID == UnusedVariable && rule.Status == "passed" {
+						want[rule.RuleID] = true
+					} else if _, expected := want[rule.RuleID]; expected && rule.Status == "limited" && rule.Reason != "" {
 						want[rule.RuleID] = true
 					}
 				}
@@ -153,6 +155,57 @@ class Unproved {
 				}
 			}
 		})
+	}
+}
+
+func TestStaticJavaPatternBindingsAndCaptures(t *testing.T) {
+	const source = `class Example {
+    void use(Object value) {}
+    void test(Object source) {
+        int captured = 1;
+        int shadowed = 2;
+        class Local {
+            int shadowed = 3;
+            void read() { use(captured); use(shadowed); }
+        }
+        new Local().read();
+        if (!(source instanceof String label) || label.isEmpty()) return;
+        use(label);
+        if (source instanceof String unusedPattern) use(source);
+        int capturedByAnonymous = 4;
+        Runnable run = new java.lang.Runnable() {
+            public void run() { use(capturedByAnonymous); }
+        };
+        run.run();
+    }
+}
+`
+	result := managedSemanticFixture(t, Java, "Example.java", "class Example {}\n", source, func(id RuleID) bool {
+		return id == UnusedVariable
+	})
+	if result.Status != Complete || len(result.Findings) != 2 ||
+		result.Findings[0].Range.StartLine != 5 || result.Findings[1].Range.StartLine != 13 {
+		t.Fatalf("only the shadowed local and the unread pattern should be reported: %s %+v", result.Status, result.Findings)
+	}
+}
+
+func TestStaticJavaUnprovedPatternRetainsOtherUnusedBindings(t *testing.T) {
+	const source = `class Example {
+    boolean test(Object source) {
+        int idle = 1;
+        return source instanceof String label;
+    }
+}
+`
+	result := managedSemanticFixture(t, Java, "Example.java", "class Example {}\n", source,
+		func(id RuleID) bool { return id == UnusedVariable })
+	if result.Status != Partial || len(result.Findings) != 1 || result.Findings[0].Range.StartLine != 3 {
+		t.Fatalf("the unchecked pattern should retain independent evidence: %s %+v", result.Status, result.Findings)
+	}
+	for _, rule := range result.Coverage[0].Rules {
+		if rule.RuleID == UnusedVariable && (rule.Status != "violation" || rule.Reason != "java_pattern_scope_unresolved") {
+			t.Fatalf("missing local pattern limitation: %+v", rule)
+		}
 	}
 }
 
@@ -171,6 +224,40 @@ func TestStaticManagedUnusedImportDeltaWithOpaqueImport(t *testing.T) {
 				t.Fatalf("an unrelated opaque import suppressed the exact new unused import: %s, %+v", result.Status, result.Findings)
 			}
 		})
+	}
+}
+
+func TestStaticJavaExplicitStaticImports(t *testing.T) {
+	const source = `import static support.Tools.FLAG;
+import static support.Tools.call;
+import static support.Tools.shadowed;
+import static support.Tools.referenced;
+import static support.Tools.other;
+import support.Tools;
+import static support.Tools.Nested;
+import static support.Tools.written;
+class Example {
+    Nested typed;
+    int shadowed() { return 0; }
+    int run() {
+        int other = 1;
+        Runnable action = Tools::referenced;
+        action.run();
+        written = other;
+        return call() + FLAG + shadowed() + other;
+    }
+}
+`
+	result := managedSemanticFixture(t, Java, "Example.java", "class Example {}\n", source, func(id RuleID) bool {
+		return id == UnusedImport
+	})
+	if result.Status != Complete || len(result.Findings) != 3 {
+		t.Fatalf("expected three unused static imports: %s %+v", result.Status, result.Findings)
+	}
+	for i, line := range []int{3, 4, 5} {
+		if result.Findings[i].Range.StartLine != line {
+			t.Errorf("want unused import at line %d: %+v", line, result.Findings[i])
+		}
 	}
 }
 

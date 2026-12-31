@@ -54,7 +54,7 @@ func translateJavaSource(ctx context.Context, source string) (javaLexicalInput, 
 		current := source[offset]
 		if current == '\\' && (previousEscape || backslashes%2 == 0) && strings.HasPrefix(source[offset:], `\u`) {
 			value, end, ok := readJavaEscape(source, offset)
-			if !ok || value == 0 {
+			if !ok {
 				return javaLexicalInput{}, false
 			}
 			if utf16.IsSurrogate(value) {

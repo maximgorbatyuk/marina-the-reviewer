@@ -71,18 +71,24 @@ type managedBinding struct {
 	owner                     *managedCallable
 	local, read, boolean      bool
 	unknown, addressSensitive bool
+	captureUncertain          bool
 }
 
 type managedScope struct {
-	parent *managedScope
-	values map[string]*managedBinding
-	key    string
+	parent           *managedScope
+	values           map[string]*managedBinding
+	javaMethods      map[string]bool
+	key              string
+	captureUncertain bool
 }
 
 func (s *managedScope) lookup(name string) *managedBinding {
 	for ; s != nil; s = s.parent {
 		if binding := s.values[name]; binding != nil {
 			return binding
+		}
+		if s.captureUncertain {
+			return nil
 		}
 	}
 	return nil
@@ -104,24 +110,29 @@ type managedCallable struct {
 type managedImporter struct {
 	alias, key string
 	where      branchSpan
+	javaStatic bool
 }
 
 type managedScanner[N managedNode] struct {
-	ctx        context.Context
-	source     []byte
-	lang       Language
-	syntax     managedSyntax[N]
-	sites      map[int]*managedCallable
-	file       semanticEvidence
-	bindings   []*managedBinding
-	imports    []managedImporter
-	namesUsed  map[string]bool
-	remaining  int
-	fileBytes  int
-	top        *managedCallable
-	topScope   managedScope
-	siteOffset func(int) int
-	script     bool
+	ctx                context.Context
+	source             []byte
+	lang               Language
+	syntax             managedSyntax[N]
+	sites              map[int]*managedCallable
+	file               semanticEvidence
+	bindings           []*managedBinding
+	imports            []managedImporter
+	namesUsed          map[string]bool
+	remaining          int
+	fileBytes          int
+	top                *managedCallable
+	topScope           managedScope
+	siteOffset         func(int) int
+	script             bool
+	javaPatterns       map[int]*managedBinding
+	javaPatternOwners  map[int]*managedCallable
+	javaStaticUses     map[string]bool
+	javaStaticUnproved map[string]bool
 }
 
 func collectManagedSemantic[N managedNode](
@@ -134,6 +145,9 @@ func collectManagedSemantic[N managedNode](
 		siteOffset: relocate, script: script,
 	}
 	scan.registerSemanticSites(sites)
+	if language == Java {
+		scan.javaStaticUses, scan.javaStaticUnproved = map[string]bool{}, map[string]bool{}
+	}
 	scan.walk(root, "", &managedScope{}, nil, managedWalk{}, 0)
 	scan.recordUnusedBindings()
 	scan.recordCallableFlow()
@@ -163,13 +177,27 @@ func (s *managedScanner[N]) registerSemanticSites(sites []treeMetricSite) {
 
 func (s *managedScanner[N]) recordUnusedBindings() {
 	if s.remaining > 0 && s.ctx.Err() == nil {
+		for start, owner := range s.javaPatternOwners {
+			if s.javaPatterns[start] == nil {
+				owner.evidence.limitRule(UnusedVariable, "java_pattern_scope_unresolved")
+			}
+		}
 		for _, binding := range s.bindings {
 			if s.script && binding.owner == s.top {
 				continue
 			}
+			if binding.captureUncertain && !binding.read && binding.owner != nil {
+				binding.owner.evidence.limitRule(UnusedVariable, "java_capture_member_unresolved")
+			}
 			if binding.local && !binding.read && !binding.unknown && binding.owner != nil {
 				binding.owner.evidence.record(UnusedVariable, binding.location, binding.key,
 					"This local variable is never read within its scope")
+			}
+		}
+		importCounts := map[string]int{}
+		for _, declaration := range s.imports {
+			if declaration.javaStatic {
+				importCounts[declaration.alias]++
 			}
 		}
 		for _, declaration := range s.imports {
@@ -177,7 +205,15 @@ func (s *managedScanner[N]) recordUnusedBindings() {
 			if s.lang == CSharp && attribute && s.namesUsed[short] {
 				continue
 			}
-			if !s.namesUsed[declaration.alias] {
+			used := s.namesUsed[declaration.alias]
+			if declaration.javaStatic {
+				used = s.javaStaticUses[declaration.alias]
+				if s.javaStaticUnproved[declaration.alias] || used && importCounts[declaration.alias] > 1 {
+					s.file.limitRule(UnusedImport, "java_static_import_member_unresolved")
+					continue
+				}
+			}
+			if !used {
 				s.file.record(UnusedImport, declaration.where, declaration.key,
 					"This explicit import is never referenced in this file")
 			}
@@ -403,15 +439,27 @@ func (s *managedScanner[N]) literalBoolean(node N) bool {
 
 func (s *managedScanner[N]) readImport(node N) {
 	if s.lang == Java {
-		if s.syntaxHas(node, "static", "asterisk", "*") {
-			s.file.limitRule(UnusedImport, "java_import_scope_unresolved")
+		static := s.syntaxHas(node, "static")
+		if s.syntaxHas(node, "asterisk", "*") {
+			reason := "java_wildcard_package_unresolved"
+			if static {
+				reason = "java_static_wildcard_members_unresolved"
+			}
+			s.file.limitRule(UnusedImport, reason)
 			return
 		}
 		for child := range s.syntax.named(node) {
 			if s.syntax.kind(child) == "scoped_identifier" {
 				name := s.text(s.syntax.field(child, "name"))
 				if name != "" {
-					s.imports = append(s.imports, managedImporter{name, javaQualifiedName("import", s.fingerprint(child)), s.syntax.span(node)})
+					prefix := "import"
+					if static {
+						prefix = "import static"
+					}
+					s.imports = append(s.imports, managedImporter{
+						alias: name, key: javaQualifiedName(prefix, s.fingerprint(child)),
+						where: s.syntax.span(node), javaStatic: static,
+					})
 					return
 				}
 			}
@@ -429,7 +477,7 @@ func (s *managedScanner[N]) readImport(node N) {
 		s.file.limitRule(UnusedImport, "csharp_import_scope_unresolved")
 		return
 	}
-	s.imports = append(s.imports, managedImporter{name, name + ":" + s.fingerprint(node), s.syntax.span(node)})
+	s.imports = append(s.imports, managedImporter{alias: name, key: name + ":" + s.fingerprint(node), where: s.syntax.span(node)})
 }
 
 func (s *managedScanner[N]) markUsingReferences(node, declaration N, depth int) {

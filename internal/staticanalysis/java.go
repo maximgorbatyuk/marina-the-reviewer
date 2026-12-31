@@ -178,6 +178,18 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 					booleanCount, booleanUnknown = javaBooleanParameters(parameters, input.data)
 				}
 				flow := measureJavaFlow(ctx, body, parameters, input.data)
+				var target string
+				var callbackSite string
+				forwardArity := 0
+				if kind == "lambda_expression" && booleanUnknown > 0 {
+					target = javaLambdaTarget(ctx, node, input.data)
+				}
+				switch kind {
+				case "lambda_expression":
+					callbackSite = javaCallbackSite(ctx, node, input.data)
+				case "method_declaration":
+					forwardArity = javaForwardingArity(node, body, parameters, input.data)
+				}
 				mvcChains := mvc.prove(ctx, &mvcBudget, input, body, parameters, flow.mvcCandidates)
 				sharedCalls := javaSharedCallPrefix(ctx, input, node, body, parameters)
 				flow.branches.relocate(input.originalOffset)
@@ -189,8 +201,10 @@ func javaMetricSites(ctx context.Context, root transit.Node, input javaLexicalIn
 					functionMetrics: functionMetrics{
 						owner: scope.owner, name: name, signature: signature, parent: scope.enclosing, closure: kind == "lambda_expression",
 						values: values, booleanUnknown: booleanUnknown,
-						javaMvcChains:   mvcChains,
-						javaSharedCalls: sharedCalls,
+						javaMvcChains:    mvcChains,
+						javaSharedCalls:  sharedCalls,
+						javaLambdaTarget: target,
+						javaCallbackSite: callbackSite, javaForwardArity: forwardArity,
 					},
 					start: input.originalOffset(node.StartByte()), end: input.originalOffset(node.EndByte()),
 					bodyStart: input.originalOffset(body.StartByte()), bodyEnd: input.originalOffset(body.EndByte()),

@@ -8,6 +8,88 @@ import (
 	"github.com/maximgorbatyuk/marina-the-reviewer/internal/review"
 )
 
+func TestPinnedJSXRuntime(t *testing.T) {
+	const base = "export const view = <main />;\n"
+	const head = "import React from 'react';\n" + base
+	for _, test := range []struct {
+		name, config, source string
+		status               Status
+		want                 int
+	}{
+		{"automatic", "{\n // pinned config\n \"compilerOptions\": {\"jsx\": \"react-jsx\",},\n}", head, Complete, 1},
+		{"classic", `{"compilerOptions":{"jsx":"react"}}`, head, Complete, 0},
+		{"inherited", `{"extends":"external/tsconfig","compilerOptions":{"jsx":"react-jsx"}}`, head, Partial, 0},
+		{"pragma", `{"compilerOptions":{"jsx":"react-jsx"}}`, "/** @jsxRuntime classic */\n" + head, Complete, 0},
+		{"explicit", `{"compilerOptions":{"jsx":"react-jsx"}}`, head + "export const version = React.version;\n", Complete, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repo := t.TempDir()
+			fixtureGit(t, repo, "init", "-q")
+			writeFixtureSource(t, filepath.Join(repo, "tsconfig.json"), test.config)
+			path := filepath.Join(repo, "view.tsx")
+			writeFixtureSource(t, path, base)
+			before := commitFixture(t, repo, "base")
+			writeFixtureSource(t, path, test.source)
+			after := commitFixture(t, repo, "head")
+			report := runPinnedTypeAdapter(t, repo, before, after, TypeScript, map[RuleID]int{UnusedImport: 0})
+			if report.Status != test.status || len(report.Findings) != test.want {
+				t.Fatalf("want %s with %d findings, got %s %+v", test.status, test.want, report.Status, report.Findings)
+			}
+		})
+	}
+}
+
+func TestPinnedJestJSXProfile(t *testing.T) {
+	repo := t.TempDir()
+	fixtureGit(t, repo, "init", "-q")
+	writeFixtureSource(t, filepath.Join(repo, "babel.config.json"), `{"presets":[["@babel/preset-react",{"runtime":"automatic"}]]}`)
+	writeFixtureSource(t, filepath.Join(repo, "jest.config.json"), `{"transform":{"^.+\\.jsx?$":"babel-jest"}}`)
+	source := filepath.Join(repo, "widget.test.jsx")
+	writeFixtureSource(t, source, "export const view = <main />;\n")
+	base := commitFixture(t, repo, "base")
+	writeFixtureSource(t, source, "import React from 'react';\nexport const view = <main />;\n")
+	head := commitFixture(t, repo, "head")
+	policy := map[RuleID]int{UnusedImport: 0}
+	report := runPinnedTypeAdapter(t, repo, base, head, JavaScript, policy)
+	if report.Status != Complete || len(report.Findings) != 1 {
+		t.Fatalf("expected proven JSX profile for the test source: %s %+v", report.Status, report.Findings)
+	}
+	writeFixtureSource(t, filepath.Join(repo, "jest.config.json"), `{"preset":"external-test-preset"}`)
+	head = commitFixture(t, repo, "conflicting test profile")
+	report = runPinnedTypeAdapter(t, repo, base, head, JavaScript, policy)
+	if report.Status != Partial || len(report.Findings) != 0 {
+		t.Fatalf("missing unverified Jest transformation: %s %+v", report.Status, report.Findings)
+	}
+}
+
+func TestPinnedDeclarativeCracoJSXProfile(t *testing.T) {
+	repo := t.TempDir()
+	fixtureGit(t, repo, "init", "-q")
+	writeFixtureSource(t, filepath.Join(repo, "package.json"), `{"scripts":{"build":"craco build"}}`)
+	config := filepath.Join(repo, "craco.config.js")
+	const declarative = `module.exports = {babel: {presets: [['@babel/preset-react', {runtime: 'automatic'}]]}};`
+	if raw := webLiteralConfig(t.Context(), declarative); webCracoRuntime(raw) != jsxAutomatic {
+		t.Fatalf("failed to read declarative syntax: %s", raw)
+	}
+	writeFixtureSource(t, config, declarative)
+	source := filepath.Join(repo, "widget.jsx")
+	writeFixtureSource(t, source, "export const view = <main />;\n")
+	base := commitFixture(t, repo, "base")
+	writeFixtureSource(t, source, "import React from 'react';\nexport const view = <main />;\n")
+	head := commitFixture(t, repo, "head")
+	policy := map[RuleID]int{UnusedImport: 0}
+	report := runPinnedTypeAdapter(t, repo, base, head, JavaScript, policy)
+	if report.Status != Complete || len(report.Findings) != 1 {
+		t.Fatalf("expected a pinned declarative runtime: %s %+v, context=%+v", report.Status, report.Coverage, report.Context)
+	}
+	writeFixtureSource(t, config, declarative+"\nmodule.exports.babel = readOtherConfig();\n")
+	head = commitFixture(t, repo, "computed config")
+	report = runPinnedTypeAdapter(t, repo, base, head, JavaScript, policy)
+	if report.Status != Partial || len(report.Findings) != 0 {
+		t.Fatalf("computed config was treated as proven: %s %+v", report.Status, report.Findings)
+	}
+}
+
 func TestStaticWebSemanticEvidence(t *testing.T) {
 	for _, ext := range []string{".mjs", ".tsx"} {
 		t.Run(ext, func(t *testing.T) {
